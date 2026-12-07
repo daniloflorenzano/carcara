@@ -1,5 +1,33 @@
 import React, { useMemo, useState } from "react";
-import type { HighlightRange, ParityDiff, SessionDetail } from "../types";
+import type { HeaderPair, HighlightRange, ParityDiff, SessionDetail } from "../types";
+
+function formatHpackBadge(hdr: HeaderPair): string {
+  if (!hdr.hpack_repr) return "";
+  const parts: string[] = [];
+  if (hdr.hpack_repr === "indexed") {
+    parts.push(`indexed #${hdr.hpack_index ?? 0}${hdr.hpack_table ? ` (${hdr.hpack_table})` : ""}`);
+  } else {
+    const reprShort =
+      hdr.hpack_repr === "literal_incremental"
+        ? "lit+idx"
+        : hdr.hpack_repr === "literal_never_indexed"
+        ? "lit-neveridx"
+        : "lit-noidx";
+    parts.push(reprShort);
+    if (hdr.hpack_index && hdr.hpack_index > 0) {
+      parts.push(`name=#${hdr.hpack_index}(${hdr.hpack_table || "tbl"})`);
+    } else if (hdr.name_huffman !== undefined) {
+      parts.push(`name=${hdr.name_huffman ? "huff" : "raw"}`);
+    }
+    if (hdr.value_huffman !== undefined) {
+      parts.push(`val=${hdr.value_huffman ? "huff" : "raw"}`);
+    }
+  }
+  if (hdr.wire_byte_len) {
+    parts.push(`${hdr.wire_byte_len}B`);
+  }
+  return ` [${parts.join(", ")}]`;
+}
 
 interface DetailTreePaneProps {
   detail: SessionDetail | null;
@@ -192,12 +220,20 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
           )}
           {h2?.wire_headers && h2.wire_headers.length > 0 && (
             <TreeBranch
-              label={`Wire Header Order (${h2.wire_headers.length})`}
+              label={`Wire Header Order (${h2.wire_headers.length}${h2.hpack_raw_len ? `, HPACK ${h2.hpack_raw_len}B` : ""})`}
               isOpen={!!expanded.h2_headers}
               onToggle={() => toggle("h2_headers")}
             >
+              {h2.hpack_table_size_updates && h2.hpack_table_size_updates.length > 0 && (
+                <TreeLeaf
+                  label={`HPACK Dynamic Table Size Updates: ${h2.hpack_table_size_updates.join(", ")} bytes`}
+                />
+              )}
               {h2.wire_headers.map((hdr, idx) => (
-                <TreeLeaf key={`${hdr.name}-${idx}`} label={`[${idx}] ${hdr.name}: ${hdr.value}`} />
+                <TreeLeaf
+                  key={`${hdr.name}-${idx}`}
+                  label={`[${idx}] ${hdr.name}: ${hdr.value}${formatHpackBadge(hdr)}`}
+                />
               ))}
             </TreeBranch>
           )}

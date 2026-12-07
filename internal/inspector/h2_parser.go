@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"strconv"
 	"strings"
@@ -24,8 +26,14 @@ type H2Setting struct {
 
 // HeaderPair represents a single HTTP header name/value pair in exact wire order.
 type HeaderPair struct {
-	Name  string `json:"name"`
-	Value string `json:"value"`
+	Name         string `json:"name"`
+	Value        string `json:"value"`
+	HPACKRepr    string `json:"hpack_repr,omitempty"`
+	HPACKIndex   uint64 `json:"hpack_index,omitempty"`
+	HPACKTable   string `json:"hpack_table,omitempty"`
+	NameHuffman  *bool  `json:"name_huffman,omitempty"`
+	ValueHuffman *bool  `json:"value_huffman,omitempty"`
+	WireByteLen  int    `json:"wire_byte_len,omitempty"`
 }
 
 // H2InitialInfo stores the dissected initial HTTP/2 client frames and Akamai fingerprint.
@@ -36,6 +44,8 @@ type H2InitialInfo struct {
 	Priorities            []string          `json:"priorities,omitempty"`
 	PseudoHeaderOrder     []string          `json:"pseudo_header_order"`
 	WireHeaders           []HeaderPair      `json:"wire_headers,omitempty"`
+	HPACKTableSizeUpdates []uint64          `json:"hpack_table_size_updates,omitempty"`
+	HPACKRawLen           int               `json:"hpack_raw_len,omitempty"`
 	Headers               map[string]string `json:"headers,omitempty"`
 	Method                string            `json:"method,omitempty"`
 	Authority             string            `json:"authority,omitempty"`
@@ -220,6 +230,8 @@ func (c *H2SniffConn) decodeHeadersLocked() {
 	if c.headerBuf.Len() == 0 {
 		return
 	}
+	rawHPACK := c.headerBuf.Bytes()
+	c.info.HPACKRawLen = len(rawHPACK)
 	dec := hpack.NewDecoder(65536, func(f hpack.HeaderField) {
 		c.info.WireHeaders = append(c.info.WireHeaders, HeaderPair{
 			Name:  f.Name,
@@ -244,8 +256,185 @@ func (c *H2SniffConn) decodeHeadersLocked() {
 			c.info.Headers[f.Name] = f.Value
 		}
 	})
-	_, _ = dec.Write(c.headerBuf.Bytes())
+	_, _ = dec.Write(rawHPACK)
 	_ = dec.Close()
+
+	entries, tableUpdates, err := parseHPACKWireEntries(rawHPACK)
+	if len(tableUpdates) > 0 {
+		c.info.HPACKTableSizeUpdates = tableUpdates
+	}
+	if err == nil && len(entries) == len(c.info.WireHeaders) {
+		for i, ent := range entries {
+			c.info.WireHeaders[i].HPACKRepr = ent.repr
+			c.info.WireHeaders[i].HPACKIndex = ent.index
+			c.info.WireHeaders[i].HPACKTable = ent.table
+			c.info.WireHeaders[i].NameHuffman = ent.nameHuffman
+			c.info.WireHeaders[i].ValueHuffman = ent.valueHuffman
+			c.info.WireHeaders[i].WireByteLen = ent.byteLen
+		}
+	}
+}
+
+type hpackWireEntry struct {
+	repr         string
+	index        uint64
+	table        string
+	nameHuffman  *bool
+	valueHuffman *bool
+	byteLen      int
+}
+
+func boolPtr(b bool) *bool {
+	v := b
+	return &v
+}
+
+func hpackTableName(idx uint64) string {
+	if idx == 0 {
+		return ""
+	}
+	if idx <= 61 {
+		return "static"
+	}
+	return "dynamic"
+}
+
+func readHPACKInt(b []byte, prefixBits uint8) (uint64, []byte, error) {
+	if len(b) == 0 {
+		return 0, nil, io.ErrUnexpectedEOF
+	}
+	mask := byte((1 << prefixBits) - 1)
+	val := uint64(b[0] & mask)
+	rest := b[1:]
+	if val < uint64(mask) {
+		return val, rest, nil
+	}
+	var shift uint
+	for {
+		if len(rest) == 0 {
+			return 0, nil, io.ErrUnexpectedEOF
+		}
+		if shift > 56 {
+			return 0, nil, errors.New("hpack integer overflow")
+		}
+		oct := rest[0]
+		rest = rest[1:]
+		val += uint64(oct&0x7f) << shift
+		if oct&0x80 == 0 {
+			return val, rest, nil
+		}
+		shift += 7
+	}
+}
+
+func readHPACKStringMeta(b []byte) (huffman bool, rawLen int, rest []byte, err error) {
+	if len(b) == 0 {
+		return false, 0, nil, io.ErrUnexpectedEOF
+	}
+	huffman = b[0]&0x80 != 0
+	length, next, err := readHPACKInt(b, 7)
+	if err != nil {
+		return false, 0, nil, err
+	}
+	if length > uint64(len(next)) {
+		return false, 0, nil, io.ErrUnexpectedEOF
+	}
+	rawLen = int(length)
+	return huffman, rawLen, next[rawLen:], nil
+}
+
+func parseLiteralHPACKEntry(cur []byte, prefixBits uint8, repr string) (hpackWireEntry, []byte, error) {
+	startLen := len(cur)
+	idx, next, err := readHPACKInt(cur, prefixBits)
+	if err != nil {
+		return hpackWireEntry{}, nil, err
+	}
+	var nameHuff *bool
+	if idx == 0 {
+		nh, _, afterName, err := readHPACKStringMeta(next)
+		if err != nil {
+			return hpackWireEntry{}, nil, err
+		}
+		nameHuff = boolPtr(nh)
+		next = afterName
+	}
+	vh, _, afterVal, err := readHPACKStringMeta(next)
+	if err != nil {
+		return hpackWireEntry{}, nil, err
+	}
+	return hpackWireEntry{
+		repr:         repr,
+		index:        idx,
+		table:        hpackTableName(idx),
+		nameHuffman:  nameHuff,
+		valueHuffman: boolPtr(vh),
+		byteLen:      startLen - len(afterVal),
+	}, afterVal, nil
+}
+
+func parseHPACKWireEntries(raw []byte) ([]hpackWireEntry, []uint64, error) {
+	var entries []hpackWireEntry
+	var tableUpdates []uint64
+	cur := raw
+	for len(cur) > 0 {
+		startLen := len(cur)
+		first := cur[0]
+		switch {
+		case first&0x80 != 0:
+			// RFC 7541 §6.1: Indexed Header Field Representation
+			idx, next, err := readHPACKInt(cur, 7)
+			if err != nil {
+				return entries, tableUpdates, err
+			}
+			if idx == 0 {
+				return entries, tableUpdates, errors.New("invalid hpack indexed header index 0")
+			}
+			entries = append(entries, hpackWireEntry{
+				repr:    "indexed",
+				index:   idx,
+				table:   hpackTableName(idx),
+				byteLen: startLen - len(next),
+			})
+			cur = next
+
+		case first&0xc0 == 0x40:
+			// RFC 7541 §6.2.1: Literal Header Field with Incremental Indexing
+			ent, next, err := parseLiteralHPACKEntry(cur, 6, "literal_incremental")
+			if err != nil {
+				return entries, tableUpdates, err
+			}
+			entries = append(entries, ent)
+			cur = next
+
+		case first&0xe0 == 0x20:
+			// RFC 7541 §6.3: Dynamic Table Size Update
+			sz, next, err := readHPACKInt(cur, 5)
+			if err != nil {
+				return entries, tableUpdates, err
+			}
+			tableUpdates = append(tableUpdates, sz)
+			cur = next
+
+		case first&0xf0 == 0x10:
+			// RFC 7541 §6.2.3: Literal Header Field Never Indexed
+			ent, next, err := parseLiteralHPACKEntry(cur, 4, "literal_never_indexed")
+			if err != nil {
+				return entries, tableUpdates, err
+			}
+			entries = append(entries, ent)
+			cur = next
+
+		default:
+			// RFC 7541 §6.2.2: Literal Header Field without Indexing (0000xxxx)
+			ent, next, err := parseLiteralHPACKEntry(cur, 4, "literal_without_indexing")
+			if err != nil {
+				return entries, tableUpdates, err
+			}
+			entries = append(entries, ent)
+			cur = next
+		}
+	}
+	return entries, tableUpdates, nil
 }
 
 // ParseHTTP1WireHeaders parses an HTTP/1.x request header block (including request line)

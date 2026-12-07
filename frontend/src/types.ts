@@ -160,6 +160,12 @@ export interface H2Setting {
 export interface HeaderPair {
   name: string;
   value: string;
+  hpack_repr?: string;
+  hpack_index?: number;
+  hpack_table?: string;
+  name_huffman?: boolean;
+  value_huffman?: boolean;
+  wire_byte_len?: number;
 }
 
 export interface H2InitialInfo {
@@ -169,6 +175,8 @@ export interface H2InitialInfo {
   priorities?: string[];
   pseudo_header_order: string[];
   wire_headers?: HeaderPair[];
+  hpack_table_size_updates?: number[];
+  hpack_raw_len?: number;
   headers?: Record<string, string>;
   method?: string;
   authority?: string;

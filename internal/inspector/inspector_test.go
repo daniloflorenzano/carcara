@@ -328,3 +328,147 @@ func TestParseHTTP1WireHeaders(t *testing.T) {
 		}
 	}
 }
+
+func appendHPACKTestString(dst []byte, s string, huffman bool) []byte {
+	if !huffman {
+		// Assume len(s) < 127 for test literals
+		dst = append(dst, byte(len(s)))
+		return append(dst, s...)
+	}
+	huff := hpack.AppendHuffmanString(nil, s)
+	dst = append(dst, 0x80|byte(len(huff)))
+	return append(dst, huff...)
+}
+
+func TestHPACKWireEncodingInspection(t *testing.T) {
+	var hpBuf bytes.Buffer
+	// 1. Dynamic Table Size Update: 4096 (0x3f, 0xe1, 0x1f)
+	hpBuf.Write([]byte{0x3f, 0xe1, 0x1f})
+	// 2. Indexed static: :method = GET (index 2 -> 0x82)
+	hpBuf.WriteByte(0x82)
+	// 3. Literal incremental, static name index 1 (:authority), raw value "example.com"
+	hpBuf.WriteByte(0x41)
+	hpBuf.Write(appendHPACKTestString(nil, "example.com", false))
+	// 4. Literal incremental, literal Huffman name "x-custom-huff", Huffman value "hello-world"
+	litHuff := []byte{0x40}
+	litHuff = appendHPACKTestString(litHuff, "x-custom-huff", true)
+	litHuff = appendHPACKTestString(litHuff, "hello-world", true)
+	hpBuf.Write(litHuff)
+	// 5. Indexed dynamic: index 62 -> "x-custom-huff": "hello-world" (0x80 | 62 = 0xbe)
+	hpBuf.WriteByte(0xbe)
+	// 6. Literal never indexed, static name index 32 (cookie), raw value "a=1"
+	neverIdx := []byte{0x1f, 0x11}
+	neverIdx = appendHPACKTestString(neverIdx, "a=1", false)
+	hpBuf.Write(neverIdx)
+	// 7. Literal without indexing, literal raw name "x-raw", Huffman value "test-val"
+	noIdx := []byte{0x00}
+	noIdx = appendHPACKTestString(noIdx, "x-raw", false)
+	noIdx = appendHPACKTestString(noIdx, "test-val", true)
+	hpBuf.Write(noIdx)
+
+	var wire bytes.Buffer
+	wire.WriteString(h2Preface)
+	wire.Write([]byte{0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) // empty SETTINGS
+	hLen := hpBuf.Len()
+	wire.Write([]byte{byte(hLen >> 16), byte(hLen >> 8), byte(hLen), 0x01, 0x04, 0x00, 0x00, 0x00, 0x01})
+	wire.Write(hpBuf.Bytes())
+
+	c1, c2 := net.Pipe()
+	defer func() { _ = c1.Close(); _ = c2.Close() }()
+
+	done := make(chan H2InitialInfo, 1)
+	sniff := NewH2SniffConn(c1, func(info H2InitialInfo) {
+		done <- info
+	})
+
+	go func() {
+		_, _ = c2.Write(wire.Bytes())
+	}()
+
+	buf := make([]byte, 4096)
+	for total := 0; total < wire.Len(); {
+		n, err := sniff.Read(buf[total:])
+		if err != nil {
+			t.Fatalf("read failed: %v", err)
+		}
+		total += n
+	}
+
+	var info H2InitialInfo
+	select {
+	case info = <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for H2SniffConn")
+	}
+
+	if info.HPACKRawLen != hpBuf.Len() {
+		t.Fatalf("HPACKRawLen = %d, want %d", info.HPACKRawLen, hpBuf.Len())
+	}
+	if len(info.HPACKTableSizeUpdates) != 1 || info.HPACKTableSizeUpdates[0] != 4096 {
+		t.Fatalf("HPACKTableSizeUpdates = %v, want [4096]", info.HPACKTableSizeUpdates)
+	}
+	if len(info.WireHeaders) != 6 {
+		t.Fatalf("expected 6 headers, got %d: %+v", len(info.WireHeaders), info.WireHeaders)
+	}
+
+	assertBoolPtr := func(t *testing.T, label string, got *bool, wantNil bool, wantVal bool) {
+		t.Helper()
+		if wantNil {
+			if got != nil {
+				t.Fatalf("%s: got %v, want nil", label, *got)
+			}
+			return
+		}
+		if got == nil || *got != wantVal {
+			t.Fatalf("%s: got %v, want %v", label, got, wantVal)
+		}
+	}
+
+	// [0] :method: GET (indexed #2 static, 1B)
+	h0 := info.WireHeaders[0]
+	if h0.Name != ":method" || h0.Value != "GET" || h0.HPACKRepr != "indexed" || h0.HPACKIndex != 2 || h0.HPACKTable != "static" || h0.WireByteLen != 1 {
+		t.Fatalf("header[0] mismatch: %+v", h0)
+	}
+	assertBoolPtr(t, "h0.NameHuffman", h0.NameHuffman, true, false)
+	assertBoolPtr(t, "h0.ValueHuffman", h0.ValueHuffman, true, false)
+
+	// [1] :authority: example.com (literal_incremental #1 static, val raw, 13B)
+	h1 := info.WireHeaders[1]
+	if h1.Name != ":authority" || h1.Value != "example.com" || h1.HPACKRepr != "literal_incremental" || h1.HPACKIndex != 1 || h1.HPACKTable != "static" || h1.WireByteLen != 13 {
+		t.Fatalf("header[1] mismatch: %+v", h1)
+	}
+	assertBoolPtr(t, "h1.NameHuffman", h1.NameHuffman, true, false)
+	assertBoolPtr(t, "h1.ValueHuffman", h1.ValueHuffman, false, false)
+
+	// [2] x-custom-huff: hello-world (literal_incremental literal name huff, val huff)
+	h2 := info.WireHeaders[2]
+	if h2.Name != "x-custom-huff" || h2.Value != "hello-world" || h2.HPACKRepr != "literal_incremental" || h2.HPACKIndex != 0 || h2.HPACKTable != "" || h2.WireByteLen != len(litHuff) {
+		t.Fatalf("header[2] mismatch: %+v", h2)
+	}
+	assertBoolPtr(t, "h2.NameHuffman", h2.NameHuffman, false, true)
+	assertBoolPtr(t, "h2.ValueHuffman", h2.ValueHuffman, false, true)
+
+	// [3] x-custom-huff: hello-world (indexed #62 dynamic, 1B)
+	h3 := info.WireHeaders[3]
+	if h3.Name != "x-custom-huff" || h3.Value != "hello-world" || h3.HPACKRepr != "indexed" || h3.HPACKIndex != 62 || h3.HPACKTable != "dynamic" || h3.WireByteLen != 1 {
+		t.Fatalf("header[3] mismatch: %+v", h3)
+	}
+	assertBoolPtr(t, "h3.NameHuffman", h3.NameHuffman, true, false)
+	assertBoolPtr(t, "h3.ValueHuffman", h3.ValueHuffman, true, false)
+
+	// [4] cookie: a=1 (literal_never_indexed #32 static, val raw)
+	h4 := info.WireHeaders[4]
+	if h4.Name != "cookie" || h4.Value != "a=1" || h4.HPACKRepr != "literal_never_indexed" || h4.HPACKIndex != 32 || h4.HPACKTable != "static" || h4.WireByteLen != len(neverIdx) {
+		t.Fatalf("header[4] mismatch: %+v", h4)
+	}
+	assertBoolPtr(t, "h4.NameHuffman", h4.NameHuffman, true, false)
+	assertBoolPtr(t, "h4.ValueHuffman", h4.ValueHuffman, false, false)
+
+	// [5] x-raw: test-val (literal_without_indexing literal name raw, val huff)
+	h5 := info.WireHeaders[5]
+	if h5.Name != "x-raw" || h5.Value != "test-val" || h5.HPACKRepr != "literal_without_indexing" || h5.HPACKIndex != 0 || h5.HPACKTable != "" || h5.WireByteLen != len(noIdx) {
+		t.Fatalf("header[5] mismatch: %+v", h5)
+	}
+	assertBoolPtr(t, "h5.NameHuffman", h5.NameHuffman, false, false)
+	assertBoolPtr(t, "h5.ValueHuffman", h5.ValueHuffman, false, true)
+}
