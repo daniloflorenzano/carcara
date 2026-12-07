@@ -374,7 +374,7 @@ func (s *Store) applyH2UpdateTx(tx *sql.Tx, u *proxy.H2Update, baseline *parity.
 	}
 
 	h2Ptr := &u.H2Info
-	if !u.H2Info.PrefaceSeen {
+	if !u.H2Info.PrefaceSeen && len(u.H2Info.WireHeaders) == 0 {
 		h2Ptr = nil
 	}
 	h2JSON, _ := json.Marshal(h2Ptr)

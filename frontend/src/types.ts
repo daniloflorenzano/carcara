@@ -157,12 +157,18 @@ export interface H2Setting {
   value: number;
 }
 
+export interface HeaderPair {
+  name: string;
+  value: string;
+}
+
 export interface H2InitialInfo {
   preface_seen: boolean;
   settings: H2Setting[];
   window_update_increment: number;
   priorities?: string[];
   pseudo_header_order: string[];
+  wire_headers?: HeaderPair[];
   headers?: Record<string, string>;
   method?: string;
   authority?: string;

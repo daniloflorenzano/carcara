@@ -22,6 +22,12 @@ type H2Setting struct {
 	Value uint32 `json:"value"`
 }
 
+// HeaderPair represents a single HTTP header name/value pair in exact wire order.
+type HeaderPair struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
 // H2InitialInfo stores the dissected initial HTTP/2 client frames and Akamai fingerprint.
 type H2InitialInfo struct {
 	PrefaceSeen           bool              `json:"preface_seen"`
@@ -29,6 +35,7 @@ type H2InitialInfo struct {
 	WindowUpdateIncrement uint32            `json:"window_update_increment"`
 	Priorities            []string          `json:"priorities,omitempty"`
 	PseudoHeaderOrder     []string          `json:"pseudo_header_order"`
+	WireHeaders           []HeaderPair      `json:"wire_headers,omitempty"`
 	Headers               map[string]string `json:"headers,omitempty"`
 	Method                string            `json:"method,omitempty"`
 	Authority             string            `json:"authority,omitempty"`
@@ -214,6 +221,10 @@ func (c *H2SniffConn) decodeHeadersLocked() {
 		return
 	}
 	dec := hpack.NewDecoder(65536, func(f hpack.HeaderField) {
+		c.info.WireHeaders = append(c.info.WireHeaders, HeaderPair{
+			Name:  f.Name,
+			Value: f.Value,
+		})
 		if strings.HasPrefix(f.Name, ":") {
 			c.info.PseudoHeaderOrder = append(c.info.PseudoHeaderOrder, f.Name)
 			switch f.Name {
@@ -235,6 +246,31 @@ func (c *H2SniffConn) decodeHeadersLocked() {
 	})
 	_, _ = dec.Write(c.headerBuf.Bytes())
 	_ = dec.Close()
+}
+
+// ParseHTTP1WireHeaders parses an HTTP/1.x request header block (including request line)
+// into HeaderPair entries in exact wire order, preserving original header casing.
+func ParseHTTP1WireHeaders(raw []byte) []HeaderPair {
+	lines := strings.Split(string(raw), "\n")
+	if len(lines) <= 1 {
+		return nil
+	}
+	var pairs []HeaderPair
+	for _, line := range lines[1:] {
+		line = strings.TrimRight(line, "\r")
+		if line == "" {
+			break
+		}
+		colon := strings.IndexByte(line, ':')
+		if colon <= 0 {
+			continue
+		}
+		pairs = append(pairs, HeaderPair{
+			Name:  strings.TrimSpace(line[:colon]),
+			Value: strings.TrimSpace(line[colon+1:]),
+		})
+	}
+	return pairs
 }
 
 func (c *H2SniffConn) finalizeFingerprintLocked() {

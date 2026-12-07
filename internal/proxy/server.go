@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/tls"
@@ -292,16 +293,16 @@ func (s *Server) handleClient(clientConn net.Conn) {
 	}()
 
 	br := bufio.NewReader(clientConn)
-	req, err := http.ReadRequest(br)
+	req, wireHeaders, brNext, err := readHTTP1RequestWithWireHeaders(br)
 	if err != nil {
 		return
 	}
 
 	if req.Method == http.MethodConnect {
-		s.handleConnect(clientConn, br, req)
+		s.handleConnect(clientConn, brNext, req)
 		return
 	}
-	s.handlePlainHTTP(clientConn, req)
+	s.handlePlainHTTP(clientConn, req, wireHeaders)
 }
 
 func (s *Server) handleConnect(clientConn net.Conn, br *bufio.Reader, req *http.Request) {
@@ -482,7 +483,14 @@ func (s *Server) serveHTTP1Conn(conn net.Conn, target string, rt http.RoundTripp
 	br := bufio.NewReader(conn)
 	first := true
 	for {
-		req, err := http.ReadRequest(br)
+		var req *http.Request
+		var wireHeaders []inspector.HeaderPair
+		var err error
+		if first {
+			req, wireHeaders, br, err = readHTTP1RequestWithWireHeaders(br)
+		} else {
+			req, err = http.ReadRequest(br)
+		}
 		if err != nil {
 			return
 		}
@@ -491,10 +499,16 @@ func (s *Server) serveHTTP1Conn(conn net.Conn, target string, rt http.RoundTripp
 			if s.opts.OnH2Update != nil {
 				s.opts.OnH2Update(H2Update{
 					SessionNumber: seqNum,
-					Method:        req.Method,
-					Path:          req.URL.RequestURI(),
-					UserAgent:     req.UserAgent(),
-					Info:          buildInfoSummary(tlsInfo, negProto, req.Method, req.URL.RequestURI()),
+					H2Info: inspector.H2InitialInfo{
+						WireHeaders: wireHeaders,
+						Method:      req.Method,
+						Path:        req.URL.RequestURI(),
+						UserAgent:   req.UserAgent(),
+					},
+					Method:    req.Method,
+					Path:      req.URL.RequestURI(),
+					UserAgent: req.UserAgent(),
+					Info:      buildInfoSummary(tlsInfo, negProto, req.Method, req.URL.RequestURI()),
 				})
 			}
 		}
@@ -510,11 +524,20 @@ func (s *Server) serveHTTP1Conn(conn net.Conn, target string, rt http.RoundTripp
 	}
 }
 
-func (s *Server) handlePlainHTTP(clientConn net.Conn, req *http.Request) {
+func (s *Server) handlePlainHTTP(clientConn net.Conn, req *http.Request, wireHeaders []inspector.HeaderPair) {
 	defer func() { _ = req.Body.Close() }()
 	target := req.Host
 	if target == "" {
 		target = req.URL.Host
+	}
+	var h2Ptr *inspector.H2InitialInfo
+	if len(wireHeaders) > 0 {
+		h2Ptr = &inspector.H2InitialInfo{
+			WireHeaders: wireHeaders,
+			Method:      req.Method,
+			Path:        req.URL.RequestURI(),
+			UserAgent:   req.UserAgent(),
+		}
 	}
 	seqNum := s.seq.Add(1)
 	s.emitSession(CapturedSession{
@@ -529,6 +552,7 @@ func (s *Server) handlePlainHTTP(clientConn net.Conn, req *http.Request) {
 		Path:          req.URL.RequestURI(),
 		UserAgent:     req.UserAgent(),
 		Info:          fmt.Sprintf("HTTP/1.1 %s %s", req.Method, req.URL.RequestURI()),
+		H2Info:        h2Ptr,
 	})
 
 	outReq := req.Clone(req.Context())
@@ -665,6 +689,33 @@ func isHopByHopHeader(k string) bool {
 	default:
 		return false
 	}
+}
+
+func readHTTP1RequestWithWireHeaders(br *bufio.Reader) (*http.Request, []inspector.HeaderPair, *bufio.Reader, error) {
+	const maxHeaderBytes = 1 << 20
+	var rawHdr bytes.Buffer
+	for rawHdr.Len() < maxHeaderBytes {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			rawHdr.Write(line)
+			if bytes.Equal(line, []byte("\r\n")) || bytes.Equal(line, []byte("\n")) {
+				break
+			}
+		}
+		if err != nil {
+			if rawHdr.Len() == 0 {
+				return nil, nil, br, err
+			}
+			break
+		}
+	}
+	wireHeaders := inspector.ParseHTTP1WireHeaders(rawHdr.Bytes())
+	combined := bufio.NewReader(io.MultiReader(bytes.NewReader(rawHdr.Bytes()), br))
+	req, err := http.ReadRequest(combined)
+	if err != nil {
+		return nil, wireHeaders, combined, err
+	}
+	return req, wireHeaders, combined, nil
 }
 
 type prefixConn struct {

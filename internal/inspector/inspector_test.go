@@ -246,14 +246,16 @@ func TestH2SniffConnAndAkamaiFingerprint(t *testing.T) {
 	wire.Write([]byte{0x00, 0x00, 4, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00})
 	wire.Write(wu[:])
 
-	// HEADERS frame (:method, :authority, :scheme, :path, user-agent)
+	// HEADERS frame (:method, :authority, :scheme, :path, sec-ch-ua, user-agent, accept)
 	var hpBuf bytes.Buffer
 	enc := hpack.NewEncoder(&hpBuf)
 	_ = enc.WriteField(hpack.HeaderField{Name: ":method", Value: "GET"})
 	_ = enc.WriteField(hpack.HeaderField{Name: ":authority", Value: "example.com"})
 	_ = enc.WriteField(hpack.HeaderField{Name: ":scheme", Value: "https"})
 	_ = enc.WriteField(hpack.HeaderField{Name: ":path", Value: "/test"})
+	_ = enc.WriteField(hpack.HeaderField{Name: "sec-ch-ua", Value: `"Chromium";v="158"`})
 	_ = enc.WriteField(hpack.HeaderField{Name: "user-agent", Value: "Chrome/158.0"})
+	_ = enc.WriteField(hpack.HeaderField{Name: "accept", Value: "*/*"})
 
 	hLen := hpBuf.Len()
 	wire.Write([]byte{byte(hLen >> 16), byte(hLen >> 8), byte(hLen), 0x01, 0x04, 0x00, 0x00, 0x00, 0x01})
@@ -294,7 +296,35 @@ func TestH2SniffConnAndAkamaiFingerprint(t *testing.T) {
 		if info.Method != "GET" || info.Path != "/test" || info.UserAgent != "Chrome/158.0" {
 			t.Fatalf("unexpected header metadata: %+v", info)
 		}
+		wantOrder := []string{":method", ":authority", ":scheme", ":path", "sec-ch-ua", "user-agent", "accept"}
+		if len(info.WireHeaders) != len(wantOrder) {
+			t.Fatalf("expected %d WireHeaders, got %d: %+v", len(wantOrder), len(info.WireHeaders), info.WireHeaders)
+		}
+		for i, name := range wantOrder {
+			if info.WireHeaders[i].Name != name {
+				t.Fatalf("WireHeaders[%d].Name = %q, want %q", i, info.WireHeaders[i].Name, name)
+			}
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("timed out waiting for H2SniffConn callback")
+	}
+}
+
+func TestParseHTTP1WireHeaders(t *testing.T) {
+	raw := []byte("GET /hello HTTP/1.1\r\nHost: example.com\r\nX-Custom-Z: 1\r\nUser-Agent: TestClient/1.0\r\nAccept: */*\r\n\r\n")
+	got := ParseHTTP1WireHeaders(raw)
+	want := []HeaderPair{
+		{Name: "Host", Value: "example.com"},
+		{Name: "X-Custom-Z", Value: "1"},
+		{Name: "User-Agent", Value: "TestClient/1.0"},
+		{Name: "Accept", Value: "*/*"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("expected %d headers, got %d: %+v", len(want), len(got), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("header[%d] = %+v, want %+v", i, got[i], want[i])
+		}
 	}
 }

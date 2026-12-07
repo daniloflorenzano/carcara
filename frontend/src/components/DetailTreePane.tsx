@@ -20,6 +20,7 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
     tls_ciphers: false,
     tls_exts: true,
     h2: true,
+    h2_headers: true,
     parity: true
   });
 
@@ -167,9 +168,9 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
           <TreeLeaf label="TLS ClientHello Analysis: No TLS handshake recorded (Plain HTTP)" />
         )}
 
-        {/* 3. HTTP/2 Settings & Headers */}
+        {/* 3. HTTP / HTTP/2 Settings & Headers */}
         <TreeBranch
-          label={`HTTP/2 Settings & Headers (Akamai H2: ${s.akamai_h2_fingerprint || "n/a"})`}
+          label={`HTTP / HTTP/2 Settings & Headers (Akamai H2: ${s.akamai_h2_fingerprint || "n/a"})`}
           isOpen={!!expanded.h2}
           onToggle={() => toggle("h2")}
         >
@@ -188,6 +189,17 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
             </>
           ) : (
             <TreeLeaf label={`HTTP/1.1 or Pending H2 Frames (${s.method || "-"} ${s.path || ""})`} />
+          )}
+          {h2?.wire_headers && h2.wire_headers.length > 0 && (
+            <TreeBranch
+              label={`Wire Header Order (${h2.wire_headers.length})`}
+              isOpen={!!expanded.h2_headers}
+              onToggle={() => toggle("h2_headers")}
+            >
+              {h2.wire_headers.map((hdr, idx) => (
+                <TreeLeaf key={`${hdr.name}-${idx}`} label={`[${idx}] ${hdr.name}: ${hdr.value}`} />
+              ))}
+            </TreeBranch>
           )}
         </TreeBranch>
 
