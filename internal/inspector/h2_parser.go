@@ -36,12 +36,24 @@ type HeaderPair struct {
 	WireByteLen  int    `json:"wire_byte_len,omitempty"`
 }
 
+// H2HeaderPriority captures the RFC 7540 §6.2 priority fields embedded inside a HEADERS frame
+// when the PRIORITY (0x20) flag is set.
+type H2HeaderPriority struct {
+	StreamID  uint32 `json:"stream_id"`
+	Exclusive bool   `json:"exclusive"`
+	DependsOn uint32 `json:"depends_on"`
+	Weight    int    `json:"weight"` // 1..256 (wire byte + 1)
+}
+
 // H2InitialInfo stores the dissected initial HTTP/2 client frames and Akamai fingerprint.
 type H2InitialInfo struct {
 	PrefaceSeen           bool              `json:"preface_seen"`
 	Settings              []H2Setting       `json:"settings"`
 	WindowUpdateIncrement uint32            `json:"window_update_increment"`
 	Priorities            []string          `json:"priorities,omitempty"`
+	HeadersStreamID       uint32            `json:"headers_stream_id,omitempty"`
+	HeadersFlags          uint8             `json:"headers_flags,omitempty"`
+	HeaderPriority        *H2HeaderPriority `json:"header_priority,omitempty"`
 	PseudoHeaderOrder     []string          `json:"pseudo_header_order"`
 	WireHeaders           []HeaderPair      `json:"wire_headers,omitempty"`
 	HPACKTableSizeUpdates []uint64          `json:"hpack_table_size_updates,omitempty"`
@@ -192,6 +204,8 @@ func (c *H2SniffConn) parseAvailableLocked() {
 
 		case 0x01: // HEADERS
 			c.headerFlags = flags
+			c.info.HeadersStreamID = streamID
+			c.info.HeadersFlags = flags
 			p := payload
 			var padLen int
 			if flags&0x08 != 0 && len(p) > 0 { // PADDED
@@ -199,6 +213,13 @@ func (c *H2SniffConn) parseAvailableLocked() {
 				p = p[1:]
 			}
 			if flags&0x20 != 0 && len(p) >= 5 { // PRIORITY
+				dep := binary.BigEndian.Uint32(p[0:4])
+				c.info.HeaderPriority = &H2HeaderPriority{
+					StreamID:  streamID,
+					Exclusive: dep&0x80000000 != 0,
+					DependsOn: dep & 0x7fffffff,
+					Weight:    int(p[4]) + 1,
+				}
 				p = p[5:]
 			}
 			if padLen > 0 && padLen <= len(p) {

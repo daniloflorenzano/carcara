@@ -296,6 +296,12 @@ func TestH2SniffConnAndAkamaiFingerprint(t *testing.T) {
 		if info.Method != "GET" || info.Path != "/test" || info.UserAgent != "Chrome/158.0" {
 			t.Fatalf("unexpected header metadata: %+v", info)
 		}
+		if info.HeaderPriority != nil {
+			t.Fatalf("expected nil HeaderPriority when PRIORITY flag unset, got %+v", info.HeaderPriority)
+		}
+		if info.HeadersFlags != 0x04 {
+			t.Fatalf("HeadersFlags = 0x%02x, want 0x04", info.HeadersFlags)
+		}
 		wantOrder := []string{":method", ":authority", ":scheme", ":path", "sec-ch-ua", "user-agent", "accept"}
 		if len(info.WireHeaders) != len(wantOrder) {
 			t.Fatalf("expected %d WireHeaders, got %d: %+v", len(wantOrder), len(info.WireHeaders), info.WireHeaders)
@@ -471,4 +477,114 @@ func TestHPACKWireEncodingInspection(t *testing.T) {
 	}
 	assertBoolPtr(t, "h5.NameHuffman", h5.NameHuffman, false, false)
 	assertBoolPtr(t, "h5.ValueHuffman", h5.ValueHuffman, false, true)
+}
+
+func TestH2HeadersEmbeddedPriority(t *testing.T) {
+	runCase := func(t *testing.T, flags uint8, streamID uint32, padLen int, excl bool, dep uint32, weight int) H2InitialInfo {
+		t.Helper()
+		var hpBuf bytes.Buffer
+		enc := hpack.NewEncoder(&hpBuf)
+		_ = enc.WriteField(hpack.HeaderField{Name: ":method", Value: "GET"})
+		_ = enc.WriteField(hpack.HeaderField{Name: ":authority", Value: "example.com"})
+		_ = enc.WriteField(hpack.HeaderField{Name: ":scheme", Value: "https"})
+		_ = enc.WriteField(hpack.HeaderField{Name: ":path", Value: "/"})
+
+		var payload bytes.Buffer
+		if flags&0x08 != 0 {
+			payload.WriteByte(byte(padLen))
+		}
+		if flags&0x20 != 0 {
+			var prio [5]byte
+			d := dep & 0x7fffffff
+			if excl {
+				d |= 0x80000000
+			}
+			binary.BigEndian.PutUint32(prio[0:4], d)
+			prio[4] = byte(weight - 1)
+			payload.Write(prio[:])
+		}
+		payload.Write(hpBuf.Bytes())
+		if flags&0x08 != 0 && padLen > 0 {
+			payload.Write(make([]byte, padLen))
+		}
+
+		var wire bytes.Buffer
+		wire.WriteString(h2Preface)
+		wire.Write([]byte{0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}) // SETTINGS
+
+		pLen := payload.Len()
+		var fh [9]byte
+		fh[0] = byte(pLen >> 16)
+		fh[1] = byte(pLen >> 8)
+		fh[2] = byte(pLen)
+		fh[3] = 0x01 // HEADERS
+		fh[4] = flags
+		binary.BigEndian.PutUint32(fh[5:9], streamID)
+		wire.Write(fh[:])
+		wire.Write(payload.Bytes())
+
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close(); _ = c2.Close() }()
+
+		done := make(chan H2InitialInfo, 1)
+		sniff := NewH2SniffConn(c1, func(info H2InitialInfo) {
+			done <- info
+		})
+
+		go func() {
+			_, _ = c2.Write(wire.Bytes())
+		}()
+
+		buf := make([]byte, 4096)
+		for total := 0; total < wire.Len(); {
+			n, err := sniff.Read(buf[total:])
+			if err != nil {
+				t.Fatalf("read failed: %v", err)
+			}
+			total += n
+		}
+
+		select {
+		case info := <-done:
+			return info
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for H2SniffConn")
+			return H2InitialInfo{}
+		}
+	}
+
+	t.Run("priority_exclusive_chrome_style", func(t *testing.T) {
+		info := runCase(t, 0x25, 1, 0, true, 0, 256)
+		if info.HeadersStreamID != 1 || info.HeadersFlags != 0x25 {
+			t.Fatalf("unexpected headers stream/flags: stream=%d flags=0x%02x", info.HeadersStreamID, info.HeadersFlags)
+		}
+		if info.HeaderPriority == nil {
+			t.Fatalf("expected HeaderPriority to be populated")
+		}
+		if info.HeaderPriority.StreamID != 1 || !info.HeaderPriority.Exclusive || info.HeaderPriority.DependsOn != 0 || info.HeaderPriority.Weight != 256 {
+			t.Fatalf("unexpected HeaderPriority: %+v", *info.HeaderPriority)
+		}
+		if info.AkamaiFingerprint != "|00|0|m,a,s,p" {
+			t.Fatalf("AkamaiFingerprint = %q, want %q", info.AkamaiFingerprint, "|00|0|m,a,s,p")
+		}
+		if info.Method != "GET" || info.Path != "/" {
+			t.Fatalf("headers failed to decode: method=%q path=%q", info.Method, info.Path)
+		}
+	})
+
+	t.Run("padded_and_priority", func(t *testing.T) {
+		info := runCase(t, 0x2c, 3, 2, false, 1, 220)
+		if info.HeadersStreamID != 3 || info.HeadersFlags != 0x2c {
+			t.Fatalf("unexpected headers stream/flags: stream=%d flags=0x%02x", info.HeadersStreamID, info.HeadersFlags)
+		}
+		if info.HeaderPriority == nil {
+			t.Fatalf("expected HeaderPriority to be populated")
+		}
+		if info.HeaderPriority.StreamID != 3 || info.HeaderPriority.Exclusive || info.HeaderPriority.DependsOn != 1 || info.HeaderPriority.Weight != 220 {
+			t.Fatalf("unexpected HeaderPriority: %+v", *info.HeaderPriority)
+		}
+		if info.Method != "GET" || info.Authority != "example.com" || len(info.WireHeaders) != 4 {
+			t.Fatalf("padded HPACK decode mismatch: %+v", info.WireHeaders)
+		}
+	})
 }

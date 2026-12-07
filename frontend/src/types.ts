@@ -168,11 +168,21 @@ export interface HeaderPair {
   wire_byte_len?: number;
 }
 
+export interface H2HeaderPriority {
+  stream_id: number;
+  exclusive: boolean;
+  depends_on: number;
+  weight: number;
+}
+
 export interface H2InitialInfo {
   preface_seen: boolean;
   settings: H2Setting[];
   window_update_increment: number;
   priorities?: string[];
+  headers_stream_id?: number;
+  headers_flags?: number;
+  header_priority?: H2HeaderPriority | null;
   pseudo_header_order: string[];
   wire_headers?: HeaderPair[];
   hpack_table_size_updates?: number[];

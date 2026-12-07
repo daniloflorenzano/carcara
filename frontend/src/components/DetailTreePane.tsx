@@ -29,6 +29,17 @@ function formatHpackBadge(hdr: HeaderPair): string {
   return ` [${parts.join(", ")}]`;
 }
 
+function formatH2HeadersFlags(flags?: number): string {
+  if (flags === undefined) return "-";
+  const names: string[] = [];
+  if (flags & 0x01) names.push("END_STREAM");
+  if (flags & 0x04) names.push("END_HEADERS");
+  if (flags & 0x08) names.push("PADDED");
+  if (flags & 0x20) names.push("PRIORITY");
+  const hex = `0x${flags.toString(16).padStart(2, "0")}`;
+  return names.length > 0 ? `${hex} (${names.join("|")})` : hex;
+}
+
 interface DetailTreePaneProps {
   detail: SessionDetail | null;
   highlight: HighlightRange | null;
@@ -209,6 +220,16 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
                 label={`SETTINGS: ${(h2.settings || []).map((x) => `${x.name}=${x.value}`).join("; ")}`}
               />
               <TreeLeaf label={`WINDOW_UPDATE Increment: ${h2.window_update_increment}`} />
+              {h2.priorities && h2.priorities.length > 0 && (
+                <TreeLeaf label={`Standalone PRIORITY Frames: ${h2.priorities.join(", ")}`} />
+              )}
+              <TreeLeaf
+                label={`HEADERS Frame (stream #${h2.headers_stream_id || 1}): flags=${formatH2HeadersFlags(h2.headers_flags)} | Priority: ${
+                  h2.header_priority
+                    ? `exclusive=${h2.header_priority.exclusive}, depends_on=${h2.header_priority.depends_on}, weight=${h2.header_priority.weight}`
+                    : "none (PRIORITY flag unset)"
+                }`}
+              />
               <TreeLeaf label={`Pseudo-Header Order: ${(h2.pseudo_header_order || []).join(", ")}`} />
               <TreeLeaf
                 label={`First Request: ${h2.method || "-"} ${h2.scheme || "https"}://${h2.authority || s.sni}${h2.path || "/"}`}
