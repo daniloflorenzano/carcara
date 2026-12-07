@@ -1,0 +1,306 @@
+package inspector
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/binary"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+
+	"golang.org/x/net/http2/hpack"
+)
+
+const h2Preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
+// H2Setting represents a single HTTP/2 SETTINGS parameter from the client's initial SETTINGS frame.
+type H2Setting struct {
+	ID    uint16 `json:"id"`
+	Name  string `json:"name"`
+	Value uint32 `json:"value"`
+}
+
+// H2InitialInfo stores the dissected initial HTTP/2 client frames and Akamai fingerprint.
+type H2InitialInfo struct {
+	PrefaceSeen           bool              `json:"preface_seen"`
+	Settings              []H2Setting       `json:"settings"`
+	WindowUpdateIncrement uint32            `json:"window_update_increment"`
+	Priorities            []string          `json:"priorities,omitempty"`
+	PseudoHeaderOrder     []string          `json:"pseudo_header_order"`
+	Headers               map[string]string `json:"headers,omitempty"`
+	Method                string            `json:"method,omitempty"`
+	Authority             string            `json:"authority,omitempty"`
+	Scheme                string            `json:"scheme,omitempty"`
+	Path                  string            `json:"path,omitempty"`
+	UserAgent             string            `json:"user_agent,omitempty"`
+	AkamaiFingerprint     string            `json:"akamai_fingerprint"`
+}
+
+// H2SniffConn wraps a decrypted TLS net.Conn to passively inspect the initial HTTP/2
+// preface, SETTINGS, WINDOW_UPDATE, PRIORITY, and first HEADERS frame without blocking or altering reads.
+type H2SniffConn struct {
+	net.Conn
+
+	mu          sync.Mutex
+	buf         bytes.Buffer
+	prefaceDone bool
+	headerBuf   bytes.Buffer
+	headerFlags uint8
+	headerReady bool
+	completed   bool
+	info        H2InitialInfo
+	onComplete  func(H2InitialInfo)
+	emitted     bool
+}
+
+// NewH2SniffConn creates a transparent HTTP/2 frame inspector around an established TLS connection.
+func NewH2SniffConn(conn net.Conn, onComplete func(H2InitialInfo)) *H2SniffConn {
+	return &H2SniffConn{
+		Conn:       conn,
+		onComplete: onComplete,
+		info: H2InitialInfo{
+			Headers: make(map[string]string),
+		},
+	}
+}
+
+// Read forwards reads transparently from the underlying conn and feeds initial bytes to the passive H2 parser.
+func (c *H2SniffConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.feed(p[:n])
+	}
+	return n, err
+}
+
+// ConnectionState forwards TLS connection state if the underlying net.Conn provides it.
+func (c *H2SniffConn) ConnectionState() tls.ConnectionState {
+	type tlsStater interface {
+		ConnectionState() tls.ConnectionState
+	}
+	if s, ok := c.Conn.(tlsStater); ok {
+		return s.ConnectionState()
+	}
+	return tls.ConnectionState{}
+}
+
+// Info returns a snapshot of the parsed HTTP/2 initial info.
+func (c *H2SniffConn) Info() H2InitialInfo {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.info
+}
+
+func (c *H2SniffConn) feed(data []byte) {
+	c.mu.Lock()
+	if c.completed {
+		c.mu.Unlock()
+		return
+	}
+	c.buf.Write(data)
+	c.parseAvailableLocked()
+	emit := c.completed && !c.emitted && c.onComplete != nil
+	var snapshot H2InitialInfo
+	if emit {
+		c.emitted = true
+		snapshot = c.info
+	}
+	c.mu.Unlock()
+
+	if emit {
+		c.onComplete(snapshot)
+	}
+}
+
+func (c *H2SniffConn) parseAvailableLocked() {
+	if !c.prefaceDone {
+		if c.buf.Len() < len(h2Preface) {
+			return
+		}
+		if string(c.buf.Bytes()[:len(h2Preface)]) != h2Preface {
+			c.completed = true
+			return
+		}
+		c.buf.Next(len(h2Preface))
+		c.prefaceDone = true
+		c.info.PrefaceSeen = true
+	}
+
+	for c.buf.Len() >= 9 {
+		hdr := c.buf.Bytes()[:9]
+		length := int(hdr[0])<<16 | int(hdr[1])<<8 | int(hdr[2])
+		frameType := hdr[3]
+		flags := hdr[4]
+		streamID := binary.BigEndian.Uint32(hdr[5:9]) & 0x7fffffff
+
+		if c.buf.Len() < 9+length {
+			return
+		}
+		c.buf.Next(9)
+		payload := make([]byte, length)
+		_, _ = c.buf.Read(payload)
+
+		switch frameType {
+		case 0x04: // SETTINGS
+			if flags&0x01 == 0 && len(c.info.Settings) == 0 && length%6 == 0 {
+				for i := 0; i < length; i += 6 {
+					id := binary.BigEndian.Uint16(payload[i : i+2])
+					val := binary.BigEndian.Uint32(payload[i+2 : i+6])
+					c.info.Settings = append(c.info.Settings, H2Setting{
+						ID:    id,
+						Name:  H2SettingName(id),
+						Value: val,
+					})
+				}
+			}
+
+		case 0x08: // WINDOW_UPDATE
+			if streamID == 0 && length == 4 && c.info.WindowUpdateIncrement == 0 {
+				c.info.WindowUpdateIncrement = binary.BigEndian.Uint32(payload) & 0x7fffffff
+			}
+
+		case 0x02: // PRIORITY
+			if length == 5 {
+				dep := binary.BigEndian.Uint32(payload[0:4])
+				excl := 0
+				if dep&0x80000000 != 0 {
+					excl = 1
+				}
+				dep &= 0x7fffffff
+				weight := int(payload[4]) + 1
+				c.info.Priorities = append(c.info.Priorities, fmt.Sprintf("%d:%d:%d:%d", streamID, excl, dep, weight))
+			}
+
+		case 0x01: // HEADERS
+			c.headerFlags = flags
+			p := payload
+			var padLen int
+			if flags&0x08 != 0 && len(p) > 0 { // PADDED
+				padLen = int(p[0])
+				p = p[1:]
+			}
+			if flags&0x20 != 0 && len(p) >= 5 { // PRIORITY
+				p = p[5:]
+			}
+			if padLen > 0 && padLen <= len(p) {
+				p = p[:len(p)-padLen]
+			}
+			c.headerBuf.Write(p)
+			if flags&0x04 != 0 { // END_HEADERS
+				c.decodeHeadersLocked()
+				c.headerReady = true
+				c.finalizeFingerprintLocked()
+				c.completed = true
+				return
+			}
+
+		case 0x09: // CONTINUATION
+			c.headerBuf.Write(payload)
+			if flags&0x04 != 0 {
+				c.decodeHeadersLocked()
+				c.headerReady = true
+				c.finalizeFingerprintLocked()
+				c.completed = true
+				return
+			}
+		}
+	}
+}
+
+func (c *H2SniffConn) decodeHeadersLocked() {
+	if c.headerBuf.Len() == 0 {
+		return
+	}
+	dec := hpack.NewDecoder(65536, func(f hpack.HeaderField) {
+		if strings.HasPrefix(f.Name, ":") {
+			c.info.PseudoHeaderOrder = append(c.info.PseudoHeaderOrder, f.Name)
+			switch f.Name {
+			case ":method":
+				c.info.Method = f.Value
+			case ":authority":
+				c.info.Authority = f.Value
+			case ":scheme":
+				c.info.Scheme = f.Value
+			case ":path":
+				c.info.Path = f.Value
+			}
+		} else {
+			if strings.EqualFold(f.Name, "user-agent") {
+				c.info.UserAgent = f.Value
+			}
+			c.info.Headers[f.Name] = f.Value
+		}
+	})
+	_, _ = dec.Write(c.headerBuf.Bytes())
+	_ = dec.Close()
+}
+
+func (c *H2SniffConn) finalizeFingerprintLocked() {
+	c.info.AkamaiFingerprint = ComputeAkamaiH2Fingerprint(&c.info)
+}
+
+// ComputeAkamaiH2Fingerprint computes the canonical Akamai HTTP/2 fingerprint string:
+// <settings_id:val;...>|<window_update>|<priority_or_0>|<pseudo_header_initials>
+func ComputeAkamaiH2Fingerprint(info *H2InitialInfo) string {
+	if info == nil || !info.PrefaceSeen {
+		return ""
+	}
+	var settingsParts []string
+	for _, s := range info.Settings {
+		settingsParts = append(settingsParts, fmt.Sprintf("%d:%d", s.ID, s.Value))
+	}
+	settingsStr := strings.Join(settingsParts, ";")
+
+	wuStr := "00"
+	if info.WindowUpdateIncrement > 0 {
+		wuStr = strconv.FormatUint(uint64(info.WindowUpdateIncrement), 10)
+	}
+
+	prioStr := "0"
+	if len(info.Priorities) > 0 {
+		prioStr = strings.Join(info.Priorities, ",")
+	}
+
+	var phParts []string
+	for _, ph := range info.PseudoHeaderOrder {
+		switch ph {
+		case ":method":
+			phParts = append(phParts, "m")
+		case ":authority":
+			phParts = append(phParts, "a")
+		case ":scheme":
+			phParts = append(phParts, "s")
+		case ":path":
+			phParts = append(phParts, "p")
+		}
+	}
+	phStr := strings.Join(phParts, ",")
+
+	return fmt.Sprintf("%s|%s|%s|%s", settingsStr, wuStr, prioStr, phStr)
+}
+
+// H2SettingName returns the RFC 7540/9113 HTTP/2 SETTINGS identifier name.
+func H2SettingName(id uint16) string {
+	switch id {
+	case 1:
+		return "HEADER_TABLE_SIZE"
+	case 2:
+		return "ENABLE_PUSH"
+	case 3:
+		return "MAX_CONCURRENT_STREAMS"
+	case 4:
+		return "INITIAL_WINDOW_SIZE"
+	case 5:
+		return "MAX_FRAME_SIZE"
+	case 6:
+		return "MAX_HEADER_LIST_SIZE"
+	case 8:
+		return "ENABLE_CONNECT_PROTOCOL"
+	case 9:
+		return "NO_RFC7540_PRIORITIES"
+	default:
+		return fmt.Sprintf("SETTING_0x%04x", id)
+	}
+}

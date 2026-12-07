@@ -1,0 +1,93 @@
+{
+  "name": "chrome_158_linux",
+  "display_name": "Google Chrome 158 (Linux)",
+  "captured_at": "2026-12-04T03:17:39Z",
+  "browser_version": "158.0.0.0",
+  "ja4_template": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+  "akamai_h2_fingerprint": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+  "tls": {
+    "min_version": "0x0303",
+    "max_version": "0x0304",
+    "grease_expected": true,
+    "cipher_suites": [
+      "GREASE",
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_RSA_WITH_AES_256_CBC_SHA"
+    ],
+    "extensions_order": [
+      "GREASE",
+      "supported_versions",
+      "extended_master_secret",
+      "status_request",
+      "signature_algorithms",
+      "signed_certificate_timestamp",
+      "key_share",
+      "application_settings_new",
+      "session_ticket",
+      "compress_certificate",
+      "ext_0xca34",
+      "server_name",
+      "ec_point_formats",
+      "supported_groups",
+      "renegotiation_info",
+      "encrypted_client_hello",
+      "psk_key_exchange_modes",
+      "application_layer_protocol_negotiation",
+      "GREASE"
+    ],
+    "pqc": {
+      "required": true,
+      "supported_groups": [
+        "GREASE",
+        "X25519MLKEM768",
+        "X25519",
+        "secp256r1",
+        "secp384r1"
+      ],
+      "key_share_groups": [
+        "GREASE",
+        "X25519MLKEM768",
+        "X25519"
+      ]
+    },
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "supports_1rtt_psk": true
+  },
+  "http2": {
+    "settings_order": [
+      "HEADER_TABLE_SIZE",
+      "ENABLE_PUSH",
+      "INITIAL_WINDOW_SIZE",
+      "MAX_HEADER_LIST_SIZE"
+    ],
+    "settings_values": {
+      "ENABLE_PUSH": 0,
+      "HEADER_TABLE_SIZE": 65536,
+      "INITIAL_WINDOW_SIZE": 6291456,
+      "MAX_HEADER_LIST_SIZE": 262144
+    },
+    "window_update_increment": 15663105,
+    "pseudo_header_order": [
+      ":method",
+      ":authority",
+      ":scheme",
+      ":path"
+    ]
+  }
+}
