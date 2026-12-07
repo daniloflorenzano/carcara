@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api, subscribeSessionCaptured } from "./api";
+import { api, subscribeSessionCaptured, subscribeThemeChanged } from "./api";
 import { DetailTreePane } from "./components/DetailTreePane";
 import { FilterBar } from "./components/FilterBar";
 import { RawViewerPane } from "./components/RawViewerPane";
@@ -10,8 +10,98 @@ import type {
   BaselineSummary,
   HighlightRange,
   SessionDetail,
-  SessionSummary
+  SessionSummary,
+  ThemePalette
 } from "./types";
+
+const OMAR_VAR_KEYS = [
+  "--bg-root",
+  "--bg-panel",
+  "--bg-header",
+  "--bg-table-head",
+  "--bg-btn",
+  "--bg-btn-hover",
+  "--bg-chip",
+  "--bg-hover",
+  "--bg-selected",
+  "--bg-splitter-hover",
+  "--border",
+  "--border-row",
+  "--border-strong",
+  "--text-main",
+  "--text-dim",
+  "--text-muted",
+  "--accent",
+  "--accent-fg",
+  "--ok",
+  "--warn",
+  "--crit",
+  "--info",
+  "--hex-ascii",
+  "--raw-json",
+  "--scrollbar-track",
+  "--scrollbar-thumb",
+  "--scrollbar-thumb-hover"
+];
+
+function applyThemePalette(palette: ThemePalette | null) {
+  const root = document.documentElement;
+
+  if (!palette || palette.source !== "omarchy") {
+    root.removeAttribute("data-theme");
+    root.style.colorScheme = "";
+    for (const key of OMAR_VAR_KEYS) {
+      root.style.removeProperty(key);
+    }
+    return;
+  }
+
+  const c = palette.colors || {};
+  const mode = palette.is_light ? "light" : "dark";
+  root.setAttribute("data-theme", mode);
+  root.style.colorScheme = mode;
+
+  const bg = palette.background || c.background || (palette.is_light ? "#fafafa" : "#111318");
+  const darkBg = c.dark_background || bg;
+  const darkerBg = c.darker_background || darkBg;
+  const lighterBg = c.lighter_background || bg;
+  const fg = palette.foreground || c.foreground || (palette.is_light ? "#212121" : "#e2e8f0");
+  const dimFg = c.light_foreground || c.dark_foreground || fg;
+  const mutedFg = palette.muted || c.muted || c.dark_foreground || dimFg;
+  const accent = palette.accent || c.accent || c.blue || "#3264eb";
+  const accentFg = palette.accent_foreground || "#ffffff";
+  const sel = palette.selection || c.selection || darkerBg;
+
+  const setVar = (k: string, v: string) => root.style.setProperty(k, v);
+
+  setVar("--bg-panel", bg);
+  setVar("--bg-root", palette.is_light ? darkBg : darkerBg);
+  setVar("--bg-header", palette.is_light ? darkBg : lighterBg);
+  setVar("--bg-table-head", palette.is_light ? darkerBg : lighterBg);
+  setVar("--bg-btn", palette.is_light ? lighterBg : lighterBg);
+  setVar("--bg-btn-hover", darkerBg);
+  setVar("--bg-chip", darkBg);
+  setVar("--bg-hover", `color-mix(in srgb, ${sel} 45%, ${bg})`);
+  setVar("--bg-selected", `color-mix(in srgb, ${accent} 18%, ${sel})`);
+  setVar("--bg-splitter-hover", sel);
+  setVar("--border", darkerBg);
+  setVar("--border-row", `color-mix(in srgb, ${darkerBg} 65%, ${bg})`);
+  setVar("--border-strong", c.muted || sel);
+  setVar("--text-main", fg);
+  setVar("--text-dim", dimFg);
+  setVar("--text-muted", mutedFg);
+  setVar("--accent", accent);
+  setVar("--accent-fg", accentFg);
+  setVar("--ok", c.green || (palette.is_light ? "#15803d" : "#22c55e"));
+  setVar("--warn", c.yellow || c.orange || (palette.is_light ? "#b45309" : "#eab308"));
+  setVar("--crit", c.red || (palette.is_light ? "#dc2626" : "#ef4444"));
+  setVar("--info", c.cyan || c.blue || accent);
+  setVar("--hex-ascii", c.blue || accent);
+  setVar("--raw-json", fg);
+  setVar("--scrollbar-track", darkBg);
+  setVar("--scrollbar-thumb", sel);
+  setVar("--scrollbar-thumb-hover", mutedFg);
+}
 
 export const App: React.FC = () => {
   const [status, setStatus] = useState<AppStatus | null>(null);
@@ -27,6 +117,7 @@ export const App: React.FC = () => {
   const [highlight, setHighlight] = useState<HighlightRange | null>(null);
   const [message, setMessage] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
+  const [themeLabel, setThemeLabel] = useState<string>("system");
 
   // Resizable 3-pane vertical heights (percent of workspace)
   const [paneHeights, setPaneHeights] = useState<[number, number, number]>([36, 36, 28]);
@@ -57,15 +148,55 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void refreshMeta();
-    let unsub: (() => void) | undefined;
+    const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+
+    const syncTheme = (p?: ThemePalette) => {
+      if (p) {
+        applyThemePalette(p);
+        if (p.source === "omarchy") {
+          setThemeLabel(`omarchy: ${p.name || p.mode}`);
+        } else {
+          setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
+        }
+      }
+    };
+
+    void api.getTheme().then(syncTheme).catch(() => {
+      applyThemePalette(null);
+      setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
+    });
+
+    const onSystemMediaChange = () => {
+      void api.getTheme().then(syncTheme).catch(() => {
+        applyThemePalette(null);
+        setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
+      });
+    };
+    mq?.addEventListener?.("change", onSystemMediaChange);
+
+    let unsubSessions: (() => void) | undefined;
     void subscribeSessionCaptured(() => {
       setRefreshSeq((n) => n + 1);
       void api.getStatus().then(setStatus).catch(() => {});
     }).then((fn) => {
-      unsub = fn;
+      unsubSessions = fn;
     });
+
+    let unsubTheme: (() => void) | undefined;
+    void subscribeThemeChanged((p) => {
+      if (p) {
+        syncTheme(p);
+      } else {
+        void api.getTheme().then(syncTheme).catch(() => {});
+      }
+    }).then((fn) => {
+      unsubTheme = fn;
+    });
+
     return () => {
-      unsub?.();
+      mq?.removeEventListener?.("change", onSystemMediaChange);
+      unsubSessions?.();
+      unsubTheme?.();
     };
   }, [refreshMeta]);
 
@@ -122,6 +253,17 @@ export const App: React.FC = () => {
       const next = await api.setUpstreamMode(mode);
       setStatus(next);
       showToast(`Upstream mode: ${next.upstream_mode}`);
+    } catch (e) {
+      showError(e);
+    }
+  };
+
+  const handleApplyUpstreamProxy = async () => {
+    try {
+      setStatus(next);
+      showToast(
+          : "Upstream proxy cleared (Direct)"
+      );
     } catch (e) {
       showError(e);
     }
@@ -217,6 +359,7 @@ export const App: React.FC = () => {
         status={status}
         listenAddr={listenAddr}
         onListenAddrChange={setListenAddr}
+        onApplyUpstreamProxy={handleApplyUpstreamProxy}
         baselines={baselines}
         activeBaseline={activeBaseline}
         selectedSessionID={selectedID}
@@ -266,7 +409,7 @@ export const App: React.FC = () => {
 
       <footer className="statusbar">
         <span>
-          CA: {status?.ca_cert_path || "-"} &middot; SPKI: {status?.ca_spki_hash || "-"}
+          CA: {status?.ca_cert_path || "-"} &middot; SPKI: {status?.ca_spki_hash || "-"} &middot; Theme: {themeLabel}
         </span>
         <span>
           {errorMsg ? (

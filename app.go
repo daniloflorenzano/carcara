@@ -21,6 +21,7 @@ import (
 	"carcara/internal/proxy"
 	"carcara/internal/report"
 	"carcara/internal/storage"
+	"carcara/internal/theme"
 )
 
 // AppStatus describes the live runtime state of the proxy, CA, baseline, and embedded MCP server.
@@ -430,6 +431,21 @@ func (a *App) ExportSessionAsBaseline(sessionID int64, name, displayName string)
 	return b, nil
 }
 
+// GetTheme returns the active Omarchy theme palette or a system fallback indicator.
+func (a *App) GetTheme() theme.Palette {
+	return theme.LoadOmarchyTheme()
+}
+
+// EmitThemeChanged pushes an updated Omarchy palette to the frontend via Wails events.
+func (a *App) EmitThemeChanged(p theme.Palette) {
+	a.mu.Lock()
+	wApp := a.wailsApp
+	a.mu.Unlock()
+	if wApp != nil && wApp.Event != nil {
+		wApp.Event.Emit("theme:changed", p)
+	}
+}
+
 // APIMiddleware provides an HTTP JSON RPC bridge (/api/<Method>) for browser preview / fallback testing.
 func (a *App) APIMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -522,6 +538,8 @@ func (a *App) dispatchAPI(method string, args []json.RawMessage) (any, error) {
 		_ = decodeArg(1, &name)
 		_ = decodeArg(2, &displayName)
 		return a.ExportSessionAsBaseline(sid, name, displayName)
+	case "GetTheme":
+		return a.GetTheme(), nil
 	default:
 		return nil, fmt.Errorf("unknown API method %q", method)
 	}

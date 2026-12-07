@@ -232,3 +232,17 @@ export interface HighlightRange {
   length: number;
   label: string;
 }
+
+export interface ThemePalette {
+  source: "omarchy" | "system";
+  name?: string;
+  mode: "light" | "dark";
+  is_light: boolean;
+  accent?: string;
+  accent_foreground?: string;
+  background?: string;
+  foreground?: string;
+  selection?: string;
+  muted?: string;
+  colors?: Record<string, string>;
+}

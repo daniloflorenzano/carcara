@@ -4,7 +4,8 @@ import type {
   ExportResult,
   FilterValidation,
   SessionDetail,
-  SessionPage
+  SessionPage,
+  ThemePalette
 } from "./types";
 
 interface WailsRuntimeModule {
@@ -12,7 +13,7 @@ interface WailsRuntimeModule {
     ByName: <T = unknown>(methodName: string, ...args: unknown[]) => Promise<T>;
   };
   Events?: {
-    On: (eventName: string, callback: () => void) => () => void;
+    On: (eventName: string, callback: (ev?: { data?: unknown }) => void) => () => void;
   };
 }
 
@@ -61,14 +62,31 @@ async function callBackend<T>(method: string, ...args: unknown[]): Promise<T> {
 export async function subscribeSessionCaptured(cb: () => void): Promise<() => void> {
   const rt = await getWailsRuntime();
   if (rt?.Events?.On) {
-    return rt.Events.On("session:captured", cb);
+    return rt.Events.On("session:captured", () => cb());
   }
   const timer = window.setInterval(cb, 1500);
   return () => window.clearInterval(timer);
 }
 
+export async function subscribeThemeChanged(cb: (palette?: ThemePalette) => void): Promise<() => void> {
+  const rt = await getWailsRuntime();
+  if (rt?.Events?.On) {
+    return rt.Events.On("theme:changed", (ev) => {
+      const raw = ev && typeof ev === "object" && "data" in ev ? ev.data : ev;
+      const payload = Array.isArray(raw) ? raw[0] : raw;
+      if (payload && typeof payload === "object") {
+        cb(payload as ThemePalette);
+      } else {
+        cb(undefined);
+      }
+    });
+  }
+  return () => {};
+}
+
 export const api = {
   getStatus: () => callBackend<AppStatus>("GetStatus"),
+  getTheme: () => callBackend<ThemePalette>("GetTheme"),
   startCapture: (listenAddr: string, upstreamMode: string) =>
     callBackend<AppStatus>("StartCapture", listenAddr, upstreamMode),
   stopCapture: () => callBackend<AppStatus>("StopCapture"),

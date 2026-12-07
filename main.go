@@ -21,6 +21,7 @@ import (
 	"carcara/internal/parity"
 	"carcara/internal/proxy"
 	"carcara/internal/storage"
+	"carcara/internal/theme"
 )
 
 //go:embed all:frontend/dist
@@ -167,6 +168,8 @@ func main() {
 		log.Fatalf("embedded frontend dist missing: %v", err)
 	}
 
+	var themeWatcher *theme.Watcher
+
 	wailsApp := application.New(application.Options{
 		Name:        "Carcará",
 		Description: "Browser Networking & TLS Parity Analyzer",
@@ -181,6 +184,9 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		OnShutdown: func() {
+			if themeWatcher != nil {
+				themeWatcher.Close()
+			}
 			_, _ = appSvc.StopCapture()
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
@@ -190,6 +196,9 @@ func main() {
 	})
 
 	appSvc.BindWailsApp(wailsApp)
+	if w, wErr := theme.StartWatcher(theme.OmarchyStateDir(), appSvc.EmitThemeChanged); wErr == nil {
+		themeWatcher = w
+	}
 
 	wailsApp.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:           "Carcará — Browser Networking & TLS Parity Analyzer",
