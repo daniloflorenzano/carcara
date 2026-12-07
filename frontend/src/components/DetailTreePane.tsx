@@ -59,6 +59,7 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
     tls_ciphers: false,
     tls_exts: true,
     h2: true,
+    h2_frames: true,
     h2_headers: true,
     parity: true
   });
@@ -238,6 +239,42 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
             </>
           ) : (
             <TreeLeaf label={`HTTP/1.1 or Pending H2 Frames (${s.method || "-"} ${s.path || ""})`} />
+          )}
+          {h2?.frame_sequence && h2.frame_sequence.length > 0 && (
+            <TreeBranch
+              label={`Frame Sequence & Coalescing (${h2.frame_sequence.length} items across ${h2.initial_read_count ?? h2.read_chunks?.length ?? 1} write(s)${
+                h2.frames_coalesced ? " — coalesced" : (h2.initial_read_count ?? 0) > 1 ? " — split" : ""
+              })`}
+              isOpen={!!expanded.h2_frames}
+              onToggle={() => toggle("h2_frames")}
+            >
+              <TreeLeaf
+                label={`Sequence: ${h2.frame_sequence
+                  .map((f) => (f.type === "SETTINGS" && (f.flags ?? 0) & 0x01 ? "SETTINGS(ACK)" : f.type))
+                  .join(" -> ")}`}
+              />
+              {(h2.read_chunks || []).map((chunk) => (
+                <TreeLeaf
+                  key={`chunk-${chunk.index}`}
+                  label={`Write/Record #${chunk.index} (${chunk.byte_len}B): ${(chunk.frames || []).join(" + ") || "(continuation bytes)"}`}
+                />
+              ))}
+              {h2.frame_sequence.map((f, idx) => {
+                const labelType = f.type === "SETTINGS" && (f.flags ?? 0) & 0x01 ? "SETTINGS(ACK)" : f.type;
+                const readSpan =
+                  f.end_read_index && f.end_read_index > f.read_index
+                    ? `writes #${f.read_index}..#${f.end_read_index}`
+                    : `write #${f.read_index}`;
+                return (
+                  <TreeLeaf
+                    key={`frame-${idx}`}
+                    label={`[${idx}] ${labelType} (stream #${f.stream_id ?? 0}, flags=0x${(f.flags ?? 0)
+                      .toString(16)
+                      .padStart(2, "0")}, ${f.length}B, ${readSpan})`}
+                  />
+                );
+              })}
+            </TreeBranch>
           )}
           {h2?.wire_headers && h2.wire_headers.length > 0 && (
             <TreeBranch

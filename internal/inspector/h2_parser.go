@@ -45,6 +45,25 @@ type H2HeaderPriority struct {
 	Weight    int    `json:"weight"` // 1..256 (wire byte + 1)
 }
 
+// H2FrameEvent records a single initial HTTP/2 wire item (PREFACE or frame) in exact
+// arrival order, along with the underlying Conn.Read chunk index(es) that carried it.
+type H2FrameEvent struct {
+	Type       string `json:"type"`
+	TypeID     uint8  `json:"type_id,omitempty"`
+	Flags      uint8  `json:"flags,omitempty"`
+	StreamID   uint32 `json:"stream_id,omitempty"`
+	Length     int    `json:"length"`
+	ReadIndex  int    `json:"read_index"`
+	EndReadIdx int    `json:"end_read_index,omitempty"`
+}
+
+// H2ReadChunk records a single underlying decrypted Read() delivery during the initial H2 burst.
+type H2ReadChunk struct {
+	Index   int      `json:"index"`
+	ByteLen int      `json:"byte_len"`
+	Frames  []string `json:"frames,omitempty"`
+}
+
 // H2InitialInfo stores the dissected initial HTTP/2 client frames and Akamai fingerprint.
 type H2InitialInfo struct {
 	PrefaceSeen           bool              `json:"preface_seen"`
@@ -54,6 +73,10 @@ type H2InitialInfo struct {
 	HeadersStreamID       uint32            `json:"headers_stream_id,omitempty"`
 	HeadersFlags          uint8             `json:"headers_flags,omitempty"`
 	HeaderPriority        *H2HeaderPriority `json:"header_priority,omitempty"`
+	FrameSequence         []H2FrameEvent    `json:"frame_sequence,omitempty"`
+	ReadChunks            []H2ReadChunk     `json:"read_chunks,omitempty"`
+	InitialReadCount      int               `json:"initial_read_count,omitempty"`
+	FramesCoalesced       bool              `json:"frames_coalesced,omitempty"`
 	PseudoHeaderOrder     []string          `json:"pseudo_header_order"`
 	WireHeaders           []HeaderPair      `json:"wire_headers,omitempty"`
 	HPACKTableSizeUpdates []uint64          `json:"hpack_table_size_updates,omitempty"`
@@ -67,21 +90,37 @@ type H2InitialInfo struct {
 	AkamaiFingerprint     string            `json:"akamai_fingerprint"`
 }
 
+type readChunkSpan struct {
+	index    int
+	startOff int
+	endOff   int
+	byteLen  int
+}
+
 // H2SniffConn wraps a decrypted TLS net.Conn to passively inspect the initial HTTP/2
 // preface, SETTINGS, WINDOW_UPDATE, PRIORITY, and first HEADERS frame without blocking or altering reads.
 type H2SniffConn struct {
 	net.Conn
 
-	mu          sync.Mutex
-	buf         bytes.Buffer
-	prefaceDone bool
-	headerBuf   bytes.Buffer
-	headerFlags uint8
-	headerReady bool
-	completed   bool
-	info        H2InitialInfo
-	onComplete  func(H2InitialInfo)
-	emitted     bool
+	// Reader-side buffering preserves underlying Read() coalescing boundaries even when callers
+	// read small slices such as the 24-byte HTTP/2 preface first.
+	pending    []byte
+	pendingErr error
+	tmpBuf     [32768]byte
+
+	mu            sync.Mutex
+	buf           bytes.Buffer
+	prefaceDone   bool
+	headerBuf     bytes.Buffer
+	headerFlags   uint8
+	headerReady   bool
+	completed     bool
+	chunks        []readChunkSpan
+	totalBytesFed int
+	consumedOff   int
+	info          H2InitialInfo
+	onComplete    func(H2InitialInfo)
+	emitted       bool
 }
 
 // NewH2SniffConn creates a transparent HTTP/2 frame inspector around an established TLS connection.
@@ -95,13 +134,42 @@ func NewH2SniffConn(conn net.Conn, onComplete func(H2InitialInfo)) *H2SniffConn 
 	}
 }
 
+func (c *H2SniffConn) isCompleted() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.completed
+}
+
 // Read forwards reads transparently from the underlying conn and feeds initial bytes to the passive H2 parser.
 func (c *H2SniffConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 {
-		c.feed(p[:n])
+	if len(c.pending) > 0 {
+		m := copy(p, c.pending)
+		c.pending = c.pending[m:]
+		if len(c.pending) == 0 {
+			c.pending = nil
+			err := c.pendingErr
+			c.pendingErr = nil
+			return m, err
+		}
+		return m, nil
 	}
-	return n, err
+
+	if c.isCompleted() {
+		return c.Conn.Read(p)
+	}
+
+	n, err := c.Conn.Read(c.tmpBuf[:])
+	if n > 0 {
+		c.feed(c.tmpBuf[:n])
+		m := copy(p, c.tmpBuf[:n])
+		if m < n {
+			c.pending = append([]byte(nil), c.tmpBuf[m:n]...)
+			c.pendingErr = err
+			return m, nil
+		}
+		return m, err
+	}
+	return 0, err
 }
 
 // ConnectionState forwards TLS connection state if the underlying net.Conn provides it.
@@ -128,6 +196,13 @@ func (c *H2SniffConn) feed(data []byte) {
 		c.mu.Unlock()
 		return
 	}
+	c.chunks = append(c.chunks, readChunkSpan{
+		index:    len(c.chunks) + 1,
+		startOff: c.totalBytesFed,
+		endOff:   c.totalBytesFed + len(data),
+		byteLen:  len(data),
+	})
+	c.totalBytesFed += len(data)
 	c.buf.Write(data)
 	c.parseAvailableLocked()
 	emit := c.completed && !c.emitted && c.onComplete != nil
@@ -143,6 +218,18 @@ func (c *H2SniffConn) feed(data []byte) {
 	}
 }
 
+func (c *H2SniffConn) chunkIndexAtOffsetLocked(off int) int {
+	for _, ch := range c.chunks {
+		if off >= ch.startOff && off < ch.endOff {
+			return ch.index
+		}
+	}
+	if len(c.chunks) > 0 {
+		return c.chunks[len(c.chunks)-1].index
+	}
+	return 0
+}
+
 func (c *H2SniffConn) parseAvailableLocked() {
 	if !c.prefaceDone {
 		if c.buf.Len() < len(h2Preface) {
@@ -152,6 +239,18 @@ func (c *H2SniffConn) parseAvailableLocked() {
 			c.completed = true
 			return
 		}
+		startIdx := c.chunkIndexAtOffsetLocked(c.consumedOff)
+		endIdx := c.chunkIndexAtOffsetLocked(c.consumedOff + len(h2Preface) - 1)
+		ev := H2FrameEvent{
+			Type:      "PREFACE",
+			Length:    len(h2Preface),
+			ReadIndex: startIdx,
+		}
+		if endIdx > startIdx {
+			ev.EndReadIdx = endIdx
+		}
+		c.info.FrameSequence = append(c.info.FrameSequence, ev)
+		c.consumedOff += len(h2Preface)
 		c.buf.Next(len(h2Preface))
 		c.prefaceDone = true
 		c.info.PrefaceSeen = true
@@ -164,9 +263,26 @@ func (c *H2SniffConn) parseAvailableLocked() {
 		flags := hdr[4]
 		streamID := binary.BigEndian.Uint32(hdr[5:9]) & 0x7fffffff
 
-		if c.buf.Len() < 9+length {
+		frameTotal := 9 + length
+		if c.buf.Len() < frameTotal {
 			return
 		}
+		startIdx := c.chunkIndexAtOffsetLocked(c.consumedOff)
+		endIdx := c.chunkIndexAtOffsetLocked(c.consumedOff + frameTotal - 1)
+		ev := H2FrameEvent{
+			Type:      H2FrameTypeName(frameType),
+			TypeID:    frameType,
+			Flags:     flags,
+			StreamID:  streamID,
+			Length:    length,
+			ReadIndex: startIdx,
+		}
+		if endIdx > startIdx {
+			ev.EndReadIdx = endIdx
+		}
+		c.info.FrameSequence = append(c.info.FrameSequence, ev)
+		c.consumedOff += frameTotal
+
 		c.buf.Next(9)
 		payload := make([]byte, length)
 		_, _ = c.buf.Read(payload)
@@ -483,8 +599,83 @@ func ParseHTTP1WireHeaders(raw []byte) []HeaderPair {
 	return pairs
 }
 
+func (c *H2SniffConn) finalizeCoalescingLocked() {
+	var maxIdx int
+	for _, ev := range c.info.FrameSequence {
+		if ev.ReadIndex > maxIdx {
+			maxIdx = ev.ReadIndex
+		}
+		if ev.EndReadIdx > maxIdx {
+			maxIdx = ev.EndReadIdx
+		}
+	}
+	if maxIdx > len(c.chunks) {
+		maxIdx = len(c.chunks)
+	}
+	if maxIdx == 0 {
+		return
+	}
+
+	readChunks := make([]H2ReadChunk, maxIdx)
+	for i := 0; i < maxIdx; i++ {
+		readChunks[i] = H2ReadChunk{
+			Index:   c.chunks[i].index,
+			ByteLen: c.chunks[i].byteLen,
+		}
+	}
+	for _, ev := range c.info.FrameSequence {
+		label := ev.Type
+		if label != "PREFACE" {
+			label = h2FrameLabel(ev.TypeID, ev.Flags)
+		}
+		if ev.ReadIndex >= 1 && ev.ReadIndex <= len(readChunks) {
+			readChunks[ev.ReadIndex-1].Frames = append(readChunks[ev.ReadIndex-1].Frames, label)
+		}
+	}
+	c.info.ReadChunks = readChunks
+	c.info.InitialReadCount = len(readChunks)
+	c.info.FramesCoalesced = len(readChunks) == 1 && len(c.info.FrameSequence) > 1
+}
+
 func (c *H2SniffConn) finalizeFingerprintLocked() {
+	c.finalizeCoalescingLocked()
 	c.info.AkamaiFingerprint = ComputeAkamaiH2Fingerprint(&c.info)
+}
+
+// H2FrameTypeName returns the RFC 7540/9113 HTTP/2 frame type name.
+func H2FrameTypeName(t uint8) string {
+	switch t {
+	case 0x00:
+		return "DATA"
+	case 0x01:
+		return "HEADERS"
+	case 0x02:
+		return "PRIORITY"
+	case 0x03:
+		return "RST_STREAM"
+	case 0x04:
+		return "SETTINGS"
+	case 0x05:
+		return "PUSH_PROMISE"
+	case 0x06:
+		return "PING"
+	case 0x07:
+		return "GOAWAY"
+	case 0x08:
+		return "WINDOW_UPDATE"
+	case 0x09:
+		return "CONTINUATION"
+	default:
+		return fmt.Sprintf("FRAME_0x%02x", t)
+	}
+}
+
+func h2FrameLabel(frameType, flags uint8) string {
+	name := H2FrameTypeName(frameType)
+	if frameType == 0x04 && flags&0x01 != 0 {
+		return "SETTINGS(ACK)"
+	}
+	return name
 }
 
 // ComputeAkamaiH2Fingerprint computes the canonical Akamai HTTP/2 fingerprint string:

@@ -3,6 +3,7 @@ package inspector
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -585,6 +586,183 @@ func TestH2HeadersEmbeddedPriority(t *testing.T) {
 		}
 		if info.Method != "GET" || info.Authority != "example.com" || len(info.WireHeaders) != 4 {
 			t.Fatalf("padded HPACK decode mismatch: %+v", info.WireHeaders)
+		}
+	})
+}
+
+func buildMinimalH2HeadersFrame(streamID uint32) []byte {
+	var hpBuf bytes.Buffer
+	enc := hpack.NewEncoder(&hpBuf)
+	_ = enc.WriteField(hpack.HeaderField{Name: ":method", Value: "GET"})
+	_ = enc.WriteField(hpack.HeaderField{Name: ":authority", Value: "example.com"})
+	_ = enc.WriteField(hpack.HeaderField{Name: ":scheme", Value: "https"})
+	_ = enc.WriteField(hpack.HeaderField{Name: ":path", Value: "/"})
+
+	hLen := hpBuf.Len()
+	out := make([]byte, 9+hLen)
+	out[0] = byte(hLen >> 16)
+	out[1] = byte(hLen >> 8)
+	out[2] = byte(hLen)
+	out[3] = 0x01 // HEADERS
+	out[4] = 0x04 // END_HEADERS
+	binary.BigEndian.PutUint32(out[5:9], streamID)
+	copy(out[9:], hpBuf.Bytes())
+	return out
+}
+
+func TestH2FrameSequenceAndCoalescing(t *testing.T) {
+	settingsFrame := []byte{0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00}
+	settingsAckFrame := []byte{0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00}
+	wuFrame := []byte{0x00, 0x00, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xef, 0x00, 0x01}
+	headersFrame := buildMinimalH2HeadersFrame(1)
+
+	t.Run("coalesced_single_write_with_24B_preface_read", func(t *testing.T) {
+		var wire bytes.Buffer
+		wire.WriteString(h2Preface)
+		wire.Write(settingsFrame)
+		wire.Write(wuFrame)
+		wire.Write(headersFrame)
+
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close(); _ = c2.Close() }()
+
+		done := make(chan H2InitialInfo, 1)
+		sniff := NewH2SniffConn(c1, func(info H2InitialInfo) {
+			done <- info
+		})
+
+		go func() {
+			_, _ = c2.Write(wire.Bytes())
+		}()
+
+		// Simulate http2.Server reading 24-byte preface first, then 9-byte header, then remainder.
+		got := make([]byte, wire.Len())
+		if _, err := io.ReadFull(sniff, got[:24]); err != nil {
+			t.Fatalf("read preface failed: %v", err)
+		}
+		if _, err := io.ReadFull(sniff, got[24:33]); err != nil {
+			t.Fatalf("read 9B failed: %v", err)
+		}
+		if _, err := io.ReadFull(sniff, got[33:]); err != nil {
+			t.Fatalf("read remainder failed: %v", err)
+		}
+		if !bytes.Equal(got, wire.Bytes()) {
+			t.Fatalf("wire bytes mismatch after buffered preface read")
+		}
+
+		var info H2InitialInfo
+		select {
+		case info = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for H2SniffConn")
+		}
+
+		if info.InitialReadCount != 1 || !info.FramesCoalesced {
+			t.Fatalf("expected InitialReadCount=1 and FramesCoalesced=true, got count=%d coalesced=%v", info.InitialReadCount, info.FramesCoalesced)
+		}
+		if len(info.FrameSequence) != 4 {
+			t.Fatalf("expected 4 FrameSequence items, got %d: %+v", len(info.FrameSequence), info.FrameSequence)
+		}
+		wantTypes := []string{"PREFACE", "SETTINGS", "WINDOW_UPDATE", "HEADERS"}
+		for i, wt := range wantTypes {
+			if info.FrameSequence[i].Type != wt || info.FrameSequence[i].ReadIndex != 1 {
+				t.Fatalf("FrameSequence[%d] = %+v, want type=%s read_index=1", i, info.FrameSequence[i], wt)
+			}
+		}
+		if len(info.ReadChunks) != 1 || len(info.ReadChunks[0].Frames) != 4 {
+			t.Fatalf("unexpected ReadChunks: %+v", info.ReadChunks)
+		}
+	})
+
+	t.Run("split_multiple_writes", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close(); _ = c2.Close() }()
+
+		done := make(chan H2InitialInfo, 1)
+		sniff := NewH2SniffConn(c1, func(info H2InitialInfo) {
+			done <- info
+		})
+
+		chunk1 := append([]byte(h2Preface), settingsFrame...)
+		chunk2 := append(append([]byte(nil), wuFrame...), settingsAckFrame...)
+		chunk3 := headersFrame
+		totalLen := len(chunk1) + len(chunk2) + len(chunk3)
+
+		go func() {
+			_, _ = c2.Write(chunk1)
+			_, _ = c2.Write(chunk2)
+			_, _ = c2.Write(chunk3)
+		}()
+
+		got := make([]byte, totalLen)
+		if _, err := io.ReadFull(sniff, got); err != nil {
+			t.Fatalf("read failed: %v", err)
+		}
+
+		var info H2InitialInfo
+		select {
+		case info = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for H2SniffConn")
+		}
+
+		if info.InitialReadCount != 3 || info.FramesCoalesced {
+			t.Fatalf("expected InitialReadCount=3 and FramesCoalesced=false, got count=%d coalesced=%v", info.InitialReadCount, info.FramesCoalesced)
+		}
+		if len(info.FrameSequence) != 5 {
+			t.Fatalf("expected 5 FrameSequence items, got %d: %+v", len(info.FrameSequence), info.FrameSequence)
+		}
+		wantReads := []int{1, 1, 2, 2, 3}
+		wantTypes := []string{"PREFACE", "SETTINGS", "WINDOW_UPDATE", "SETTINGS", "HEADERS"}
+		for i := range wantTypes {
+			if info.FrameSequence[i].Type != wantTypes[i] || info.FrameSequence[i].ReadIndex != wantReads[i] {
+				t.Fatalf("FrameSequence[%d] = %+v, want type=%s read_index=%d", i, info.FrameSequence[i], wantTypes[i], wantReads[i])
+			}
+		}
+		if len(info.ReadChunks) != 3 {
+			t.Fatalf("expected 3 ReadChunks, got %d", len(info.ReadChunks))
+		}
+		if len(info.ReadChunks[1].Frames) != 2 || info.ReadChunks[1].Frames[1] != "SETTINGS(ACK)" {
+			t.Fatalf("expected chunk 2 to have SETTINGS(ACK), got %+v", info.ReadChunks[1])
+		}
+	})
+
+	t.Run("frame_spanning_two_writes", func(t *testing.T) {
+		c1, c2 := net.Pipe()
+		defer func() { _ = c1.Close(); _ = c2.Close() }()
+
+		done := make(chan H2InitialInfo, 1)
+		sniff := NewH2SniffConn(c1, func(info H2InitialInfo) {
+			done <- info
+		})
+
+		splitAt := len(headersFrame) / 2
+		chunk1 := append(append([]byte(h2Preface), settingsFrame...), headersFrame[:splitAt]...)
+		chunk2 := headersFrame[splitAt:]
+
+		go func() {
+			_, _ = c2.Write(chunk1)
+			_, _ = c2.Write(chunk2)
+		}()
+
+		got := make([]byte, len(chunk1)+len(chunk2))
+		if _, err := io.ReadFull(sniff, got); err != nil {
+			t.Fatalf("read failed: %v", err)
+		}
+
+		var info H2InitialInfo
+		select {
+		case info = <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for H2SniffConn")
+		}
+
+		if info.InitialReadCount != 2 || info.FramesCoalesced {
+			t.Fatalf("expected InitialReadCount=2 and FramesCoalesced=false, got count=%d coalesced=%v", info.InitialReadCount, info.FramesCoalesced)
+		}
+		last := info.FrameSequence[len(info.FrameSequence)-1]
+		if last.Type != "HEADERS" || last.ReadIndex != 1 || last.EndReadIdx != 2 {
+			t.Fatalf("expected HEADERS to span reads 1..2, got %+v", last)
 		}
 	})
 }

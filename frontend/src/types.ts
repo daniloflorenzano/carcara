@@ -175,6 +175,22 @@ export interface H2HeaderPriority {
   weight: number;
 }
 
+export interface H2FrameEvent {
+  type: string;
+  type_id?: number;
+  flags?: number;
+  stream_id?: number;
+  length: number;
+  read_index: number;
+  end_read_index?: number;
+}
+
+export interface H2ReadChunk {
+  index: number;
+  byte_len: number;
+  frames?: string[];
+}
+
 export interface H2InitialInfo {
   preface_seen: boolean;
   settings: H2Setting[];
@@ -183,6 +199,10 @@ export interface H2InitialInfo {
   headers_stream_id?: number;
   headers_flags?: number;
   header_priority?: H2HeaderPriority | null;
+  frame_sequence?: H2FrameEvent[];
+  read_chunks?: H2ReadChunk[];
+  initial_read_count?: number;
+  frames_coalesced?: boolean;
   pseudo_header_order: string[];
   wire_headers?: HeaderPair[];
   hpack_table_size_updates?: number[];
