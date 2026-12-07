@@ -31,18 +31,27 @@ func main() {
 	var (
 		flagMCP          = flag.Bool("mcp", false, "Run embedded MCP server over stdio")
 		flagHeadless     = flag.Bool("headless", false, "Run MITM proxy + HTTP MCP server without desktop GUI")
-		flagListen       = flag.String("listen", "127.0.0.1:8080", "Proxy listen address")
-		flagMCPHTTP      = flag.String("mcp-http", "127.0.0.1:8081", "Embedded MCP Streamable HTTP listen address (empty to disable)")
-		flagDB           = flag.String("db", defaultDataPath("carcara.db"), "SQLite database path")
-		flagBaselines    = flag.String("baselines", "baselines", "Directory containing baseline JSON profiles")
-		flagCADir        = flag.String("ca-dir", defaultDataPath("ca"), "Directory for Carcara MITM Root CA")
-		flagUpstreamMode = flag.String("upstream-mode", "standard", "Upstream mode: standard, utls_mirror, passthrough")
+		flagListen        = flag.String("listen", "127.0.0.1:8080", "Proxy listen address")
+		flagMCPHTTP       = flag.String("mcp-http", "127.0.0.1:8081", "Embedded MCP Streamable HTTP listen address (empty to disable)")
+		flagDB            = flag.String("db", defaultDataPath("carcara.db"), "SQLite database path")
+		flagBaselines     = flag.String("baselines", "baselines", "Directory containing baseline JSON profiles")
+		flagCADir         = flag.String("ca-dir", defaultDataPath("ca"), "Directory for Carcara MITM Root CA")
+		flagUpstreamMode  = flag.String("upstream-mode", "standard", "Upstream mode: standard, utls_mirror, passthrough")
+		flagUpstreamProxy = flag.String("upstream-proxy", "", "Optional upstream proxy URL (http://, https://, socks5://, socks5h://)")
 	)
 	flag.Parse()
 
 	mode, err := proxy.ParseUpstreamMode(*flagUpstreamMode)
 	if err != nil {
 		log.Fatalf("invalid upstream mode: %v", err)
+	}
+	parsedUpstreamProxy, err := proxy.ParseUpstreamProxy(*flagUpstreamProxy)
+	if err != nil {
+		log.Fatalf("invalid upstream proxy: %v", err)
+	}
+	upstreamProxyStr := ""
+	if parsedUpstreamProxy != nil {
+		upstreamProxyStr = parsedUpstreamProxy.String()
 	}
 
 	store, err := storage.OpenStore(*flagDB)
@@ -77,10 +86,11 @@ func main() {
 	var appSvc *App
 
 	proxySrv, err := proxy.NewServer(proxy.ServerOptions{
-		ListenAddr:   *flagListen,
-		UpstreamMode: mode,
-		CA:           ca,
-		Tracker:      tracker,
+		ListenAddr:    *flagListen,
+		UpstreamMode:  mode,
+		UpstreamProxy: upstreamProxyStr,
+		CA:            ca,
+		Tracker:       tracker,
 		OnSession: func(sess proxy.CapturedSession) {
 			store.EnqueueSession(sess)
 			if appSvc != nil {
@@ -104,7 +114,7 @@ func main() {
 		proxySrv.SetSessionSeq(maxSeq)
 	}
 
-	appSvc = NewApp(store, ca, tracker, proxySrv, mcpSrv, *flagBaselines, *flagCADir, *flagListen, mode, *flagMCPHTTP)
+	appSvc = NewApp(store, ca, tracker, proxySrv, mcpSrv, *flagBaselines, *flagCADir, *flagListen, mode, upstreamProxyStr, *flagMCPHTTP)
 
 	if *flagHeadless {
 		if err := proxySrv.Start(); err != nil {

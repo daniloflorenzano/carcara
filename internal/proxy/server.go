@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/rand"
 	"crypto/tls"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,23 +65,26 @@ type H2Update struct {
 
 // ServerOptions configures the MITM observer proxy.
 type ServerOptions struct {
-	ListenAddr   string
-	UpstreamMode UpstreamMode
-	CA           *CAManager
-	Tracker      *inspector.RTTTracker
-	OnSession    func(CapturedSession)
-	OnH2Update   func(H2Update)
-	OnError      func(error)
+	ListenAddr    string
+	UpstreamMode  UpstreamMode
+	UpstreamProxy string
+	CA            *CAManager
+	Tracker       *inspector.RTTTracker
+	OnSession     func(CapturedSession)
+	OnH2Update    func(H2Update)
+	OnError       func(error)
 }
 
 // Server implements a passive/observer HTTP/HTTPS MITM proxy.
 type Server struct {
-	opts         ServerOptions
-	listener     net.Listener
-	mu           sync.RWMutex
-	running      bool
-	upstreamMode UpstreamMode
-	seq          atomic.Int64
+	opts           ServerOptions
+	listener       net.Listener
+	mu             sync.RWMutex
+	running        bool
+	upstreamMode   UpstreamMode
+	upstreamProxy  *url.URL
+	plainTransport *http.Transport
+	seq            atomic.Int64
 
 	// Shared TLS session ticket key across all terminated connections so Chrome
 	// receives valid TLS 1.3 NewSessionTickets and can perform 1-RTT PSK resumption.
@@ -105,10 +110,17 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		opts.Tracker = inspector.NewRTTTracker()
 	}
 
+	parsedProxy, err := ParseUpstreamProxy(opts.UpstreamProxy)
+	if err != nil {
+		return nil, err
+	}
+
 	s := &Server{
-		opts:         opts,
-		upstreamMode: opts.UpstreamMode,
-		activeConns:  make(map[net.Conn]struct{}),
+		opts:           opts,
+		upstreamMode:   opts.UpstreamMode,
+		upstreamProxy:  parsedProxy,
+		plainTransport: NewPlainHTTPTransport(parsedProxy),
+		activeConns:    make(map[net.Conn]struct{}),
 	}
 	if _, err := rand.Read(s.ticketKey[:]); err != nil {
 		return nil, fmt.Errorf("init session ticket key: %w", err)
@@ -199,6 +211,42 @@ func (s *Server) UpstreamMode() UpstreamMode {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.upstreamMode
+}
+
+// SetUpstreamProxy parses and switches the optional upstream proxy URL live.
+func (s *Server) SetUpstreamProxy(raw string) error {
+	parsed, err := ParseUpstreamProxy(raw)
+	if err != nil {
+		return err
+	}
+	newTR := NewPlainHTTPTransport(parsed)
+
+	s.mu.Lock()
+	oldTR := s.plainTransport
+	s.upstreamProxy = parsed
+	s.plainTransport = newTR
+	s.mu.Unlock()
+
+	if oldTR != nil {
+		oldTR.CloseIdleConnections()
+	}
+	return nil
+}
+
+// UpstreamProxy returns the configured upstream proxy URL string (empty if direct).
+func (s *Server) UpstreamProxy() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.upstreamProxy == nil {
+		return ""
+	}
+	return s.upstreamProxy.String()
+}
+
+func (s *Server) upstreamProxySnapshot() (*url.URL, *http.Transport) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.upstreamProxy, s.plainTransport
 }
 
 // SetSessionSeq sets the starting sequence counter (e.g., loaded from SQLite MAX(session_number)).
@@ -372,7 +420,8 @@ func (s *Server) handleConnect(clientConn net.Conn, br *bufio.Reader, req *http.
 	if tlsInfo != nil && len(tlsInfo.ALPN) > 0 {
 		alpnList = tlsInfo.ALPN
 	}
-	upstreamRT, cleanupRT := NewUpstreamRoundTripper(mode, target, sni, rawHello, alpnList)
+	upProxy, _ := s.upstreamProxySnapshot()
+	upstreamRT, cleanupRT := NewUpstreamRoundTripper(mode, target, sni, rawHello, alpnList, upProxy)
 	defer cleanupRT()
 
 	s.emitSession(CapturedSession{
@@ -490,7 +539,8 @@ func (s *Server) handlePlainHTTP(clientConn net.Conn, req *http.Request) {
 	if outReq.URL.Host == "" {
 		outReq.URL.Host = target
 	}
-	resp, err := http.DefaultTransport.RoundTrip(outReq)
+	_, plainTR := s.upstreamProxySnapshot()
+	resp, err := plainTR.RoundTrip(outReq)
 	if err != nil {
 		_, _ = io.WriteString(clientConn, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
 		return
@@ -534,7 +584,10 @@ func (s *Server) forwardHTTPRequest(w http.ResponseWriter, r *http.Request, targ
 }
 
 func (s *Server) passthroughTunnel(clientConn net.Conn, target string) {
-	upConn, err := net.DialTimeout("tcp", target, 15*time.Second)
+	upProxy, _ := s.upstreamProxySnapshot()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	upConn, err := dialUpstreamTCP(ctx, "tcp", target, upProxy)
+	cancel()
 	if err != nil {
 		return
 	}

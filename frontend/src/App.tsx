@@ -106,6 +106,7 @@ function applyThemePalette(palette: ThemePalette | null) {
 export const App: React.FC = () => {
   const [status, setStatus] = useState<AppStatus | null>(null);
   const [listenAddr, setListenAddr] = useState("127.0.0.1:8080");
+  const [upstreamProxy, setUpstreamProxy] = useState("");
   const [baselines, setBaselines] = useState<BaselineSummary[]>([]);
   const [activeBaseline, setActiveBaseline] = useState("");
   const [filterExpr, setFilterExpr] = useState("");
@@ -139,6 +140,7 @@ export const App: React.FC = () => {
       const [st, bl] = await Promise.all([api.getStatus(), api.listBaselines()]);
       setStatus(st);
       setListenAddr((prev) => (st.proxy_running ? st.listen_addr : prev || st.listen_addr));
+      setUpstreamProxy(st.upstream_proxy || "");
       setBaselines(bl || []);
       setActiveBaseline(st.active_baseline || (bl?.[0]?.name ?? ""));
     } catch (e) {
@@ -260,9 +262,33 @@ export const App: React.FC = () => {
 
   const handleApplyUpstreamProxy = async () => {
     try {
+      const next = await api.setUpstreamProxy(upstreamProxy);
       setStatus(next);
+      if (next.upstream_proxy) {
+        setUpstreamProxy(next.upstream_proxy);
+      }
       showToast(
-          : "Upstream proxy cleared (Direct)"
+        next.upstream_proxy
+          ? `Upstream proxy enabled: ${next.upstream_proxy}`
+          : "Upstream proxy disabled (Direct)"
+      );
+    } catch (e) {
+      showError(e);
+    }
+  };
+
+  const handleToggleUpstreamProxy = async () => {
+    try {
+      const target = status?.upstream_proxy ? "" : upstreamProxy.trim();
+      const next = await api.setUpstreamProxy(target);
+      setStatus(next);
+      if (next.upstream_proxy) {
+        setUpstreamProxy(next.upstream_proxy);
+      }
+      showToast(
+        next.upstream_proxy
+          ? `Upstream proxy enabled: ${next.upstream_proxy}`
+          : "Upstream proxy disabled (Direct)"
       );
     } catch (e) {
       showError(e);
@@ -359,7 +385,10 @@ export const App: React.FC = () => {
         status={status}
         listenAddr={listenAddr}
         onListenAddrChange={setListenAddr}
+        upstreamProxy={upstreamProxy}
+        onUpstreamProxyChange={setUpstreamProxy}
         onApplyUpstreamProxy={handleApplyUpstreamProxy}
+        onToggleUpstreamProxy={handleToggleUpstreamProxy}
         baselines={baselines}
         activeBaseline={activeBaseline}
         selectedSessionID={selectedID}

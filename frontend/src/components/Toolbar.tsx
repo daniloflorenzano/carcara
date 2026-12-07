@@ -5,6 +5,10 @@ interface ToolbarProps {
   status: AppStatus | null;
   listenAddr: string;
   onListenAddrChange: (val: string) => void;
+  upstreamProxy: string;
+  onUpstreamProxyChange: (val: string) => void;
+  onApplyUpstreamProxy: () => void;
+  onToggleUpstreamProxy: () => void;
   baselines: BaselineSummary[];
   activeBaseline: string;
   selectedSessionID: number | null;
@@ -20,6 +24,10 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   status,
   listenAddr,
   onListenAddrChange,
+  upstreamProxy,
+  onUpstreamProxyChange,
+  onApplyUpstreamProxy,
+  onToggleUpstreamProxy,
   baselines,
   activeBaseline,
   selectedSessionID,
@@ -31,6 +39,7 @@ export const Toolbar: React.FC<ToolbarProps> = ({
   onCopyChromeCmd
 }) => {
   const running = status?.proxy_running ?? false;
+  const upProxyActive = Boolean(status?.upstream_proxy);
 
   return (
     <header className="toolbar">
@@ -73,6 +82,41 @@ export const Toolbar: React.FC<ToolbarProps> = ({
           <option value="utls_mirror">uTLS Mirror</option>
           <option value="passthrough">Passthrough</option>
         </select>
+      </div>
+
+      <div className="toolbar-group">
+        <span className="toolbar-label">Up Proxy</span>
+        <input
+          type="text"
+          value={upstreamProxy}
+          onChange={(e) => onUpstreamProxyChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              onApplyUpstreamProxy();
+            }
+          }}
+          placeholder="Direct (http/socks5://...)"
+          style={{ width: 175 }}
+          title="Optional upstream proxy URL (e.g. http://127.0.0.1:8888 or socks5://127.0.0.1:1080)."
+        />
+        <button
+          type="button"
+          className={`btn ${upProxyActive ? "btn-start" : ""}`}
+          aria-pressed={upProxyActive}
+          disabled={!upProxyActive && !upstreamProxy.trim()}
+          onClick={onToggleUpstreamProxy}
+          title={
+            upProxyActive
+              ? `Upstream proxy enabled (${status?.upstream_proxy}). Click to disable.`
+              : upstreamProxy.trim()
+                ? "Enable upstream proxy"
+                : "Enter an upstream proxy URL to enable"
+          }
+        >
+          <span className={`dot ${upProxyActive ? "dot-live" : ""}`} />
+          {upProxyActive ? "On" : "Off"}
+        </button>
       </div>
 
       <div className="toolbar-group">

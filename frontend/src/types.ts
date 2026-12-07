@@ -2,6 +2,7 @@ export interface AppStatus {
   proxy_running: boolean;
   listen_addr: string;
   upstream_mode: string;
+  upstream_proxy: string;
   ca_dir: string;
   ca_cert_path: string;
   ca_spki_hash: string;

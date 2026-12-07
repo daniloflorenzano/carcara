@@ -91,6 +91,7 @@ export const api = {
     callBackend<AppStatus>("StartCapture", listenAddr, upstreamMode),
   stopCapture: () => callBackend<AppStatus>("StopCapture"),
   setUpstreamMode: (mode: string) => callBackend<AppStatus>("SetUpstreamMode", mode),
+  setUpstreamProxy: (proxyURL: string) => callBackend<AppStatus>("SetUpstreamProxy", proxyURL),
   clearSessions: () => callBackend<void>("ClearSessions"),
   listBaselines: () => callBackend<BaselineSummary[]>("ListBaselines"),
   setActiveBaseline: (name: string) => callBackend<BaselineSummary>("SetActiveBaseline", name),

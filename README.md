@@ -68,6 +68,7 @@ O binário `./carcara` opera em três modos principais:
 | :--- | :--- | :--- |
 | `--listen` | `127.0.0.1:8080` | Endereço `host:porta` onde o proxy HTTP/HTTPS (`CONNECT`) escuta. |
 | `--upstream-mode` | `standard` | Modo de conexão *upstream*: `standard`, `utls_mirror` ou `passthrough`. |
+| `--upstream-proxy` | `""` | Proxy *upstream* opcional para encadear o tráfego de saída (`http://`, `https://`, `socks5://`, `socks5h://`). |
 | `--mcp-http` | `127.0.0.1:8081` | Endereço do servidor MCP Streamable HTTP (`/mcp`). Passe `""` para desativar. |
 | `--baselines` | `baselines` | Diretório onde ficam os perfis de referência (`*.json`). |
 | `--db` | `~/.config/carcara/carcara.db` | Caminho do banco SQLite (modo WAL) para persistência das sessões. |
@@ -123,6 +124,7 @@ A interface é organizada em **barra superior**, **barra de filtro** e **3 pain�
 * **Start Capture / Stop Capture**: Inicia ou para o listener do proxy MITM no endereço informado no campo **Proxy** (`127.0.0.1:8080` por padrão). O campo de endereço fica bloqueado enquanto a captura está ativa.
 * **Clear**: Apaga todas as sessões armazenadas no SQLite e zera o rastreador de retomada em memória.
 * **Upstream**: Alterna ao vivo entre `Standard TLS`, `uTLS Mirror` e `Passthrough`.
+* **Up Proxy**: Campo opcional para encadear as conexões de saída através de um proxy *upstream* (`http://`, `https://`, `socks5://` ou `socks5h://`, com suporte a `usuario:senha@host:porta`). Use o botão toggle **On / Off** (ou pressione `Enter` no campo) para ativar ou desativar ao vivo mantendo a URL digitada.
 * **Baseline**: Seleciona o perfil de referência alvo (ex.: `Google Chrome 158 (Linux)`) ou `(None — Raw Only)`. Ao trocar o baseline, as sessões armazenadas são reavaliadas automaticamente.
 * **Export (`MD` / `JSON` / `HTML`)**: Exporta a sessão selecionada — ou todas as sessões correspondentes ao filtro atual, se nenhuma estiver selecionada.
 * **Copy Chrome Proxy Cmd**: Copia para a área de transferência o comando pronto do Chrome com `--proxy-server` e `--ignore-certificate-errors-spki-list`.

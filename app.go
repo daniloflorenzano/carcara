@@ -29,6 +29,7 @@ type AppStatus struct {
 	ProxyRunning    bool   `json:"proxy_running"`
 	ListenAddr      string `json:"listen_addr"`
 	UpstreamMode    string `json:"upstream_mode"`
+	UpstreamProxy   string `json:"upstream_proxy"`
 	CADir           string `json:"ca_dir"`
 	CACertPath      string `json:"ca_cert_path"`
 	CASPKIHash      string `json:"ca_spki_hash"`
@@ -72,9 +73,10 @@ type App struct {
 	mcpSrv       *mcpserver.Server
 	baselinesDir string
 	caDir        string
-	listenAddr   string
-	upstreamMode proxy.UpstreamMode
-	mcpHTTPAddr  string
+	listenAddr    string
+	upstreamMode  proxy.UpstreamMode
+	upstreamProxy string
+	mcpHTTPAddr   string
 
 	emitPending atomic.Bool
 }
@@ -88,19 +90,21 @@ func NewApp(
 	mcpSrv *mcpserver.Server,
 	baselinesDir, caDir, listenAddr string,
 	mode proxy.UpstreamMode,
+	upstreamProxy string,
 	mcpHTTPAddr string,
 ) *App {
 	return &App{
-		store:        store,
-		ca:           ca,
-		tracker:      tracker,
-		proxySrv:     proxySrv,
-		mcpSrv:       mcpSrv,
-		baselinesDir: baselinesDir,
-		caDir:        caDir,
-		listenAddr:   listenAddr,
-		upstreamMode: mode,
-		mcpHTTPAddr:  mcpHTTPAddr,
+		store:         store,
+		ca:            ca,
+		tracker:       tracker,
+		proxySrv:      proxySrv,
+		mcpSrv:        mcpSrv,
+		baselinesDir:  baselinesDir,
+		caDir:         caDir,
+		listenAddr:    listenAddr,
+		upstreamMode:  mode,
+		upstreamProxy: upstreamProxy,
+		mcpHTTPAddr:   mcpHTTPAddr,
 	}
 }
 
@@ -134,6 +138,7 @@ func (a *App) GetStatus() AppStatus {
 	srv := a.proxySrv
 	listenAddr := a.listenAddr
 	mode := a.upstreamMode
+	upProxy := a.upstreamProxy
 	mcpAddr := a.mcpHTTPAddr
 	a.mu.Unlock()
 
@@ -143,6 +148,7 @@ func (a *App) GetStatus() AppStatus {
 		running = srv.IsRunning()
 		boundAddr = srv.Addr()
 		mode = srv.UpstreamMode()
+		upProxy = srv.UpstreamProxy()
 	}
 
 	mcpRunning := false
@@ -174,6 +180,7 @@ func (a *App) GetStatus() AppStatus {
 		ProxyRunning:    running,
 		ListenAddr:      boundAddr,
 		UpstreamMode:    string(mode),
+		UpstreamProxy:   upProxy,
 		CADir:           a.caDir,
 		CACertPath:      a.ca.CertPath(),
 		CASPKIHash:      spki,
@@ -211,10 +218,11 @@ func (a *App) StartCapture(listenAddr, upstreamMode string) (AppStatus, error) {
 
 	maxSeq, _ := a.store.MaxSessionNumber()
 	srv, err := proxy.NewServer(proxy.ServerOptions{
-		ListenAddr:   a.listenAddr,
-		UpstreamMode: a.upstreamMode,
-		CA:           a.ca,
-		Tracker:      a.tracker,
+		ListenAddr:    a.listenAddr,
+		UpstreamMode:  a.upstreamMode,
+		UpstreamProxy: a.upstreamProxy,
+		CA:            a.ca,
+		Tracker:       a.tracker,
 		OnSession: func(sess proxy.CapturedSession) {
 			a.store.EnqueueSession(sess)
 			a.NotifySessionUpdated()
@@ -264,6 +272,29 @@ func (a *App) SetUpstreamMode(mode string) (AppStatus, error) {
 	a.mu.Unlock()
 	if srv != nil {
 		srv.SetUpstreamMode(m)
+	}
+	return a.GetStatus(), nil
+}
+
+// SetUpstreamProxy configures or clears the optional upstream proxy URL live.
+func (a *App) SetUpstreamProxy(raw string) (AppStatus, error) {
+	parsed, err := proxy.ParseUpstreamProxy(raw)
+	if err != nil {
+		return a.GetStatus(), err
+	}
+	normalized := ""
+	if parsed != nil {
+		normalized = parsed.String()
+	}
+
+	a.mu.Lock()
+	a.upstreamProxy = normalized
+	srv := a.proxySrv
+	a.mu.Unlock()
+	if srv != nil {
+		if err := srv.SetUpstreamProxy(normalized); err != nil {
+			return a.GetStatus(), err
+		}
 	}
 	return a.GetStatus(), nil
 }
@@ -493,6 +524,10 @@ func (a *App) dispatchAPI(method string, args []json.RawMessage) (any, error) {
 		var mode string
 		_ = decodeArg(0, &mode)
 		return a.SetUpstreamMode(mode)
+	case "SetUpstreamProxy":
+		var proxyURL string
+		_ = decodeArg(0, &proxyURL)
+		return a.SetUpstreamProxy(proxyURL)
 	case "ClearSessions":
 		return map[string]bool{"ok": true}, a.ClearSessions()
 	case "ListBaselines":

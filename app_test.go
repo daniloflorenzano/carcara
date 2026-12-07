@@ -39,7 +39,7 @@ func TestAppServiceAndAPIMiddleware(t *testing.T) {
 	tracker := inspector.NewRTTTracker()
 	mcpSrv := mcpserver.New(mcpserver.Options{Store: store, BaselinesDir: "baselines"})
 
-	appSvc := NewApp(store, ca, tracker, nil, mcpSrv, "baselines", tmp+"/ca", "127.0.0.1:0", proxy.UpstreamStandard, "")
+	appSvc := NewApp(store, ca, tracker, nil, mcpSrv, "baselines", tmp+"/ca", "127.0.0.1:0", proxy.UpstreamStandard, "", "")
 
 	st, err := appSvc.StartCapture("127.0.0.1:0", "standard")
 	if err != nil || !st.ProxyRunning {
@@ -49,6 +49,16 @@ func TestAppServiceAndAPIMiddleware(t *testing.T) {
 
 	if st.ActiveBaseline != "chrome_158_linux" || st.CASPKIHash == "" {
 		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	if stUp, err := appSvc.SetUpstreamProxy("socks5://127.0.0.1:1080"); err != nil || stUp.UpstreamProxy != "socks5://127.0.0.1:1080" {
+		t.Fatalf("SetUpstreamProxy valid failed: err=%v st=%+v", err, stUp)
+	}
+	if _, err := appSvc.SetUpstreamProxy("ftp://127.0.0.1:21"); err == nil {
+		t.Fatalf("expected error for invalid upstream proxy scheme")
+	}
+	if stCleared, err := appSvc.SetUpstreamProxy(""); err != nil || stCleared.UpstreamProxy != "" {
+		t.Fatalf("SetUpstreamProxy clear failed: err=%v st=%+v", err, stCleared)
 	}
 
 	if v := appSvc.ValidateFilter(`sni == "example.com" && parity.score < 90`); !v.Valid {

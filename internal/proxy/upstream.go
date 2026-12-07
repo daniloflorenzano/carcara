@@ -1,18 +1,23 @@
 package proxy
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	utls "github.com/refraction-networking/utls"
 	"golang.org/x/net/http2"
+	netproxy "golang.org/x/net/proxy"
 )
 
 // UpstreamMode defines how Carcara connects to the destination origin server.
@@ -38,15 +43,146 @@ func ParseUpstreamMode(s string) (UpstreamMode, error) {
 	}
 }
 
+// ParseUpstreamProxy validates and parses an optional upstream proxy URL.
+// Empty input returns (nil, nil) meaning direct connection.
+// Bare host:port values default to the http:// scheme.
+func ParseUpstreamProxy(raw string) (*url.URL, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if !strings.Contains(trimmed, "://") {
+		trimmed = "http://" + trimmed
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid upstream proxy URL %q: %w", raw, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %q (expected http, https, socks5, socks5h)", u.Scheme)
+	}
+	if u.Host == "" {
+		return nil, fmt.Errorf("upstream proxy URL %q missing host", raw)
+	}
+	u.Scheme = scheme
+	return u, nil
+}
+
+// dialUpstreamTCP establishes a raw TCP connection to targetAddr either directly
+// or tunneled through upstreamProxy (http, https, socks5, socks5h).
+func dialUpstreamTCP(ctx context.Context, network, targetAddr string, upstreamProxy *url.URL) (net.Conn, error) {
+	baseDialer := &net.Dialer{Timeout: 15 * time.Second}
+	if upstreamProxy == nil {
+		return baseDialer.DialContext(ctx, network, targetAddr)
+	}
+
+	switch upstreamProxy.Scheme {
+	case "socks5", "socks5h":
+		dialer, err := netproxy.FromURL(upstreamProxy, baseDialer)
+		if err != nil {
+			return nil, fmt.Errorf("configure socks5 upstream proxy: %w", err)
+		}
+		if ctxDialer, ok := dialer.(netproxy.ContextDialer); ok {
+			return ctxDialer.DialContext(ctx, network, targetAddr)
+		}
+		return dialer.Dial(network, targetAddr)
+
+	case "http", "https":
+		proxyAddr := upstreamProxy.Host
+		if !strings.Contains(proxyAddr, ":") {
+			if upstreamProxy.Scheme == "https" {
+				proxyAddr += ":443"
+			} else {
+				proxyAddr += ":80"
+			}
+		}
+		conn, err := baseDialer.DialContext(ctx, "tcp", proxyAddr)
+		if err != nil {
+			return nil, fmt.Errorf("dial upstream proxy %s: %w", proxyAddr, err)
+		}
+		if upstreamProxy.Scheme == "https" {
+			tConn := tls.Client(conn, &tls.Config{ServerName: upstreamProxy.Hostname()})
+			if err := tConn.HandshakeContext(ctx); err != nil {
+				_ = conn.Close()
+				return nil, fmt.Errorf("tls handshake with upstream proxy %s: %w", proxyAddr, err)
+			}
+			conn = tConn
+		}
+
+		req := &http.Request{
+			Method: http.MethodConnect,
+			URL:    &url.URL{Opaque: targetAddr},
+			Host:   targetAddr,
+			Header: make(http.Header),
+		}
+		if upstreamProxy.User != nil {
+			creds := upstreamProxy.User.String()
+			req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(creds)))
+		}
+		if err := req.Write(conn); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("write CONNECT to upstream proxy: %w", err)
+		}
+
+		br := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(br, req)
+		if err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("read CONNECT response from upstream proxy: %w", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_ = conn.Close()
+			return nil, fmt.Errorf("upstream proxy CONNECT %s failed: %s", targetAddr, resp.Status)
+		}
+		if buffered := br.Buffered(); buffered > 0 {
+			pre := make([]byte, buffered)
+			_, _ = io.ReadFull(br, pre)
+			return &prefixConn{Conn: conn, prefix: pre}, nil
+		}
+		return conn, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported upstream proxy scheme %q", upstreamProxy.Scheme)
+	}
+}
+
+// NewPlainHTTPTransport returns an http.Transport routed through upstreamProxy when non-nil.
+func NewPlainHTTPTransport(upstreamProxy *url.URL) *http.Transport {
+	if upstreamProxy == nil {
+		return &http.Transport{
+			MaxIdleConns:    16,
+			IdleConnTimeout: 30 * time.Second,
+		}
+	}
+	if upstreamProxy.Scheme == "socks5" || upstreamProxy.Scheme == "socks5h" {
+		return &http.Transport{
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return dialUpstreamTCP(ctx, network, addr, upstreamProxy)
+			},
+			MaxIdleConns:    16,
+			IdleConnTimeout: 30 * time.Second,
+		}
+	}
+	return &http.Transport{
+		Proxy:           http.ProxyURL(upstreamProxy),
+		MaxIdleConns:    16,
+		IdleConnTimeout: 30 * time.Second,
+	}
+}
+
 // NewUpstreamRoundTripper builds an HTTP RoundTripper for a target connection using either
-// standard crypto/tls or uTLS ClientHello mirroring (preserving ALPN h2 vs http/1.1).
-func NewUpstreamRoundTripper(mode UpstreamMode, targetAddr, sni string, rawClientHello []byte, alpn []string) (http.RoundTripper, func()) {
+// standard crypto/tls or uTLS ClientHello mirroring (preserving ALPN h2 vs http/1.1),
+// optionally tunneling through an upstream proxy.
+func NewUpstreamRoundTripper(mode UpstreamMode, targetAddr, sni string, rawClientHello []byte, alpn []string, upstreamProxy *url.URL) (http.RoundTripper, func()) {
 	dialTLS := func(ctx context.Context, network, addr string) (net.Conn, string, error) {
 		if addr == "" {
 			addr = targetAddr
 		}
-		d := &net.Dialer{Timeout: 15 * time.Second}
-		rawConn, err := d.DialContext(ctx, network, addr)
+		rawConn, err := dialUpstreamTCP(ctx, network, addr, upstreamProxy)
 		if err != nil {
 			return nil, "", err
 		}
@@ -159,9 +295,6 @@ func dialUTLS(rawConn net.Conn, sni string, rawClientHello []byte, alpn []string
 				return uConn, nil
 			}
 		}
-		// If custom mirrored spec fails handshake (e.g., due to PSK binder or ECH state),
-		// fall back to HelloChrome_Auto on a fresh socket cannot reuse rawConn if bytes were sent;
-		// caller sees error on this conn or we only retry if preset failed before handshake.
 		return nil, errors.New("utls mirrored handshake failed")
 	}
 
