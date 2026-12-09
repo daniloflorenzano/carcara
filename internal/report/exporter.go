@@ -7,8 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"carcara/internal/parity"
-	"carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/version"
 )
 
 // Format identifies a static report export format.
@@ -22,11 +23,12 @@ const (
 
 // SessionReportBundle is the structured export payload for one or more sessions.
 type SessionReportBundle struct {
-	GeneratedAt  string                  `json:"generated_at"`
-	BaselineName string                  `json:"baseline_name"`
-	Filter       string                  `json:"filter,omitempty"`
-	TotalCount   int                     `json:"total_count"`
-	Sessions     []SessionReportEntry    `json:"sessions"`
+	AppVersion   string               `json:"app_version,omitempty"`
+	GeneratedAt  string               `json:"generated_at"`
+	BaselineName string               `json:"baseline_name"`
+	Filter       string               `json:"filter,omitempty"`
+	TotalCount   int                  `json:"total_count"`
+	Sessions     []SessionReportEntry `json:"sessions"`
 }
 
 // SessionReportEntry pairs a stored session with its evaluated parity result.
@@ -50,6 +52,7 @@ func BuildReportBundle(sessions []*storage.StoredSession, baseline *parity.Basel
 		})
 	}
 	return SessionReportBundle{
+		AppVersion:   version.Version,
 		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
 		BaselineName: bName,
 		Filter:       filter,
@@ -79,6 +82,9 @@ func Export(bundle SessionReportBundle, format Format) (string, error) {
 func renderMarkdown(bundle SessionReportBundle) string {
 	var sb strings.Builder
 	sb.WriteString("# Carcara — Browser Networking & TLS Parity Report\n\n")
+	if bundle.AppVersion != "" {
+		sb.WriteString(fmt.Sprintf("- **Carcará Version:** `v%s`\n", bundle.AppVersion))
+	}
 	sb.WriteString(fmt.Sprintf("- **Generated:** %s\n", bundle.GeneratedAt))
 	sb.WriteString(fmt.Sprintf("- **Target Baseline:** `%s`\n", bundle.BaselineName))
 	if bundle.Filter != "" {
@@ -156,8 +162,12 @@ func renderHTML(bundle SessionReportBundle) string {
 <body>
 <h1>Carcara — Browser Networking &amp; TLS Parity Report</h1>
 `)
-	sb.WriteString(fmt.Sprintf(`<div class="meta">Generated: <code>%s</code> &middot; Baseline: <code>%s</code> &middot; Sessions: <strong>%d</strong></div>`,
-		html.EscapeString(bundle.GeneratedAt), html.EscapeString(bundle.BaselineName), bundle.TotalCount))
+	verPrefix := ""
+	if bundle.AppVersion != "" {
+		verPrefix = fmt.Sprintf(`Carcará <code>v%s</code> &middot; `, html.EscapeString(bundle.AppVersion))
+	}
+	sb.WriteString(fmt.Sprintf(`<div class="meta">%sGenerated: <code>%s</code> &middot; Baseline: <code>%s</code> &middot; Sessions: <strong>%d</strong></div>`,
+		verPrefix, html.EscapeString(bundle.GeneratedAt), html.EscapeString(bundle.BaselineName), bundle.TotalCount))
 
 	for _, entry := range bundle.Sessions {
 		s := entry.Session

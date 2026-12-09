@@ -1,0 +1,77 @@
+{
+  "name": "chrome_windows_158",
+  "display_name": "Google Chrome 158 (Windows)",
+  "captured_at": "2026-12-07T18:55:06Z",
+  "ja4_template": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+  "akamai_h2_fingerprint": "",
+  "tls": {
+    "min_version": "0x0303",
+    "max_version": "0x0304",
+    "grease_expected": true,
+    "cipher_suites": [
+      "GREASE",
+      "TLS_AES_128_GCM_SHA256",
+      "TLS_AES_256_GCM_SHA384",
+      "TLS_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
+      "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA",
+      "TLS_RSA_WITH_AES_128_GCM_SHA256",
+      "TLS_RSA_WITH_AES_256_GCM_SHA384",
+      "TLS_RSA_WITH_AES_128_CBC_SHA",
+      "TLS_RSA_WITH_AES_256_CBC_SHA"
+    ],
+    "extensions_order": [
+      "GREASE",
+      "application_settings_new",
+      "session_ticket",
+      "application_layer_protocol_negotiation",
+      "signed_certificate_timestamp",
+      "server_name",
+      "supported_groups",
+      "status_request",
+      "encrypted_client_hello",
+      "extended_master_secret",
+      "supported_versions",
+      "compress_certificate",
+      "ext_0xca34",
+      "ec_point_formats",
+      "psk_key_exchange_modes",
+      "key_share",
+      "signature_algorithms",
+      "renegotiation_info",
+      "GREASE"
+    ],
+    "pqc": {
+      "required": true,
+      "supported_groups": [
+        "GREASE",
+        "X25519MLKEM768",
+        "X25519",
+        "secp256r1",
+        "secp384r1"
+      ],
+      "key_share_groups": [
+        "GREASE",
+        "X25519MLKEM768",
+        "X25519"
+      ]
+    },
+    "alpn": [
+      "h2",
+      "http/1.1"
+    ],
+    "supports_1rtt_psk": false
+  },
+  "http2": {
+    "settings_order": null,
+    "settings_values": null,
+    "window_update_increment": 0,
+    "pseudo_header_order": null
+  }
+}

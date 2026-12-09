@@ -9,10 +9,10 @@ import (
 	"github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"carcara/internal/inspector"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
-	"carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/storage"
 )
 
 func TestMCPToolsAndResources(t *testing.T) {

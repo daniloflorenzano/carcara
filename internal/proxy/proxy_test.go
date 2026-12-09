@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
 )
 
 func TestPeekConnFragmentedClientHello(t *testing.T) {

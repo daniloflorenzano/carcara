@@ -16,12 +16,13 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"carcara/internal/inspector"
-	mcpserver "carcara/internal/mcp"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
-	"carcara/internal/storage"
-	"carcara/internal/theme"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	mcpserver "github.com/daniloflorenzano/carcara/internal/mcp"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/theme"
+	"github.com/daniloflorenzano/carcara/internal/version"
 )
 
 //go:embed all:frontend/dist
@@ -38,8 +39,14 @@ func main() {
 		flagCADir         = flag.String("ca-dir", defaultDataPath("ca"), "Directory for Carcara MITM Root CA")
 		flagUpstreamMode  = flag.String("upstream-mode", "standard", "Upstream mode: standard, utls_mirror, passthrough")
 		flagUpstreamProxy = flag.String("upstream-proxy", "", "Optional upstream proxy URL (http://, https://, socks5://, socks5h://)")
+		flagVersion       = flag.Bool("version", false, "Print Carcará version and exit")
 	)
 	flag.Parse()
+
+	if *flagVersion {
+		fmt.Printf("Carcará %s\n", version.String())
+		return
+	}
 
 	mode, err := proxy.ParseUpstreamMode(*flagUpstreamMode)
 	if err != nil {
@@ -182,7 +189,10 @@ func main() {
 
 	wailsApp := application.New(application.Options{
 		Name:        "Carcará",
-		Description: "Browser Networking & TLS Parity Analyzer",
+		Description: "Browser Networking & TLS Parity Analyzer (v" + version.Version + ")",
+		Flags: map[string]any{
+			"version": version.Version,
+		},
 		Services: []application.Service{
 			application.NewService(appSvc),
 		},

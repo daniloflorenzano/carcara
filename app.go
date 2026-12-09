@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,18 +17,19 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"carcara/internal/inspector"
-	mcpserver "carcara/internal/mcp"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
-	"carcara/internal/report"
-	"carcara/internal/storage"
-	"carcara/internal/theme"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	mcpserver "github.com/daniloflorenzano/carcara/internal/mcp"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/report"
+	"github.com/daniloflorenzano/carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/theme"
+	"github.com/daniloflorenzano/carcara/internal/version"
 )
 
 // DocsURL is the default GitHub README URL opened by Help -> Documentation.
 // Override at build time with -ldflags "-X main.DocsURL=..." or at runtime via CARCARA_DOCS_URL.
-var DocsURL = "https://github.com/carcara/carcara#readme"
+var DocsURL = "https://github.com/daniloflorenzano/carcara#readme"
 
 func resolvedDocsURL() string {
 	if raw := strings.TrimSpace(os.Getenv("CARCARA_DOCS_URL")); raw != "" {
@@ -40,6 +42,7 @@ func resolvedDocsURL() string {
 
 // AppStatus describes the live runtime state of the proxy, CA, baseline, and embedded MCP server.
 type AppStatus struct {
+	Version         string `json:"version"`
 	ProxyRunning    bool   `json:"proxy_running"`
 	ListenAddr      string `json:"listen_addr"`
 	UpstreamMode    string `json:"upstream_mode"`
@@ -186,12 +189,27 @@ func (a *App) GetStatus() AppStatus {
 	}
 
 	spki := a.ca.SPKIHash()
-	cmd := fmt.Sprintf(
-		"google-chrome-stable --proxy-server=http://%s --ignore-certificate-errors-spki-list=%s --user-data-dir=/tmp/chrome-parity-test",
-		boundAddr, spki,
-	)
+	var cmd string
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = fmt.Sprintf(
+			`"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --proxy-server=http://%s --ignore-certificate-errors-spki-list=%s --user-data-dir=/tmp/chrome-parity-test`,
+			boundAddr, spki,
+		)
+	case "windows":
+		cmd = fmt.Sprintf(
+			`chrome.exe --proxy-server=http://%s --ignore-certificate-errors-spki-list=%s --user-data-dir=%%TEMP%%\chrome-parity-test`,
+			boundAddr, spki,
+		)
+	default:
+		cmd = fmt.Sprintf(
+			"google-chrome-stable --proxy-server=http://%s --ignore-certificate-errors-spki-list=%s --user-data-dir=/tmp/chrome-parity-test",
+			boundAddr, spki,
+		)
+	}
 
 	return AppStatus{
+		Version:         version.Version,
 		ProxyRunning:    running,
 		ListenAddr:      boundAddr,
 		UpstreamMode:    string(mode),

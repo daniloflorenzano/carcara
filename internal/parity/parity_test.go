@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"carcara/internal/inspector"
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 func makeModernSession(psk bool, permuted bool) *proxy.CapturedSession {

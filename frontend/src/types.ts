@@ -1,4 +1,5 @@
 export interface AppStatus {
+  version?: string;
   proxy_running: boolean;
   listen_addr: string;
   upstream_mode: string;

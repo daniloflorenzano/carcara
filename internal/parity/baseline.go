@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 // Baseline represents a reference browser TLS + HTTP/2 fingerprint profile.

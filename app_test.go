@@ -9,11 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"carcara/internal/inspector"
-	mcpserver "carcara/internal/mcp"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
-	"carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	mcpserver "github.com/daniloflorenzano/carcara/internal/mcp"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/version"
 )
 
 func TestAppServiceAndAPIMiddleware(t *testing.T) {
@@ -47,7 +48,7 @@ func TestAppServiceAndAPIMiddleware(t *testing.T) {
 	}
 	defer func() { _, _ = appSvc.StopCapture() }()
 
-	if st.ActiveBaseline != "chrome_158_linux" || st.CASPKIHash == "" || st.DocsURL == "" {
+	if st.ActiveBaseline != "chrome_158_linux" || st.CASPKIHash == "" || st.Version != version.Version || st.DocsURL != "https://github.com/daniloflorenzano/carcara#readme" {
 		t.Fatalf("unexpected status: %+v", st)
 	}
 
@@ -57,7 +58,7 @@ func TestAppServiceAndAPIMiddleware(t *testing.T) {
 	if err := appSvc.OpenExternalURL("file:///etc/passwd"); err == nil {
 		t.Fatalf("expected error for file: scheme")
 	}
-	if err := appSvc.OpenExternalURL("https://github.com/carcara/carcara#readme"); err == nil || err.Error() != "external browser launcher unavailable in headless mode" {
+	if err := appSvc.OpenExternalURL("https://github.com/daniloflorenzano/carcara#readme"); err == nil || err.Error() != "external browser launcher unavailable in headless mode" {
 		t.Fatalf("expected headless-unavailable error for valid https URL, got: %v", err)
 	}
 

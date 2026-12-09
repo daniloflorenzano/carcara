@@ -21,7 +21,7 @@ const FONT_SIZE_STORAGE_KEY = "carcara.fontSize";
 const MIN_FONT_SIZE = 10;
 const MAX_FONT_SIZE = 18;
 const DEFAULT_FONT_SIZE = 12;
-const DEFAULT_DOCS_URL = "https://github.com/carcara/carcara#readme";
+const DEFAULT_DOCS_URL = "https://github.com/daniloflorenzano/carcara#readme";
 
 const OMAR_VAR_KEYS = [
   "--bg-root",
@@ -564,6 +564,7 @@ export const App: React.FC = () => {
     <div className="app-shell">
       <MenuBar
         status={status}
+        appVersion={status?.version || "1.0.0"}
         selectedSessionID={selectedID}
         canSaveBaseline={Boolean(detail?.session?.tls_info)}
         themePreference={themePreference}

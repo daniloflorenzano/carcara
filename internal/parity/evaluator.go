@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"carcara/internal/inspector"
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 // Severity classifies parity deviations between captured traffic and a browser baseline.

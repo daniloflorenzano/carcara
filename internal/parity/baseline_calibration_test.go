@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"carcara/internal/inspector"
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 func TestCalibratedChrome158BaselineSchemaAndDivergence(t *testing.T) {

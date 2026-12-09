@@ -7,6 +7,7 @@ const MENU_KEYS: readonly MenuKey[] = ["export", "view", "help"];
 
 interface MenuBarProps {
   status: AppStatus | null;
+  appVersion: string;
   selectedSessionID: number | null;
   canSaveBaseline: boolean;
   themePreference: ThemePreference;
@@ -28,6 +29,7 @@ interface MenuBarProps {
 
 export const MenuBar: React.FC<MenuBarProps> = ({
   status,
+  appVersion,
   selectedSessionID,
   canSaveBaseline,
   themePreference,
@@ -750,7 +752,7 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         <div className="about-dialog-header">
           <div>
             <h2 id="about-dialog-title" className="about-dialog-title">
-              Carcará
+              Carcará <span className="about-version">v{appVersion}</span>
             </h2>
             <p className="about-dialog-subtitle">Browser Networking &amp; TLS Parity Analyzer</p>
           </div>
@@ -804,6 +806,9 @@ export const MenuBar: React.FC<MenuBarProps> = ({
         <div className="about-section">
           <div className="about-section-label">Runtime</div>
           <div className="about-runtime">
+            <div>
+              <strong>Version:</strong> <code>v{appVersion}</code>
+            </div>
             <div>
               <strong>CA Cert:</strong> <code>{status?.ca_cert_path || "-"}</code>
             </div>

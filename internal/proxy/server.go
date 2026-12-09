@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/net/http2"
 
-	"carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
 )
 
 // CapturedSession represents one observed client connection captured by the proxy.

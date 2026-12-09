@@ -20,6 +20,12 @@ O **Carcará** é uma aplicação desktop e CLI de pesquisa em *Browser Networki
 
 ## 1. Requisitos e Compilação
 
+### Binários Pré-compilados (v1.0.0)
+
+Binários prontos para **Linux** (`amd64`, `arm64`), **macOS** (`arm64`, `amd64`) e **Windows** (`amd64`) estão disponíveis na página de releases da versão `v1.0.0`:
+
+* [Releases no GitHub (`daniloflorenzano/carcara`)](https://github.com/daniloflorenzano/carcara/releases)
+
 ### Dependências de Build (Linux)
 
 * **Go** 1.23+ (testado com Go 1.26)
@@ -42,6 +48,19 @@ cd ..
 
 # 2. Compilar o binário único (utilizando backend GTK3 / WebKit2GTK-4.1)
 go build -tags gtk3 -o carcara .
+```
+
+### Cross-Compilação (macOS e Windows)
+
+O Carcará suporta compilação pura em Go para macOS (via Wails v3 `purego`) e Windows (via WebView2):
+
+```bash
+# macOS (Apple Silicon / Intel)
+GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -tags purego -o carcara .
+GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -tags purego -o carcara .
+
+# Windows (64-bit)
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o carcara.exe .
 ```
 
 ### Executando os Testes Automatizados
@@ -75,6 +94,7 @@ O binário `./carcara` opera em três modos principais:
 | `--ca-dir` | `~/.config/carcara/ca` | Diretório onde a CA raiz (`ca.crt` e `ca.key`) é gerada e armazenada. |
 | `--headless` | `false` | Executa proxy + MCP HTTP sem interface gráfica. |
 | `--mcp` | `false` | Executa o servidor MCP em modo `stdio`. |
+| `--version` | `false` | Exibe a versão do Carcará (`v1.0.0`) e encerra. |
 
 ---
 
@@ -211,7 +231,10 @@ protocol contains "H2" && !(tls.psk == true)
 
 ## 6. Motor de Paridade e Perfis *Baseline*
 
-O projeto inclui o perfil [chrome_158_linux.json](file:///home/df/Projects/carcara/baselines/chrome_158_linux.json), calibrado empiricamente a partir do Google Chrome 158.
+O projeto inclui perfis calibrados empiricamente a partir do Google Chrome 158:
+
+* [baselines/chrome_158_linux.json](baselines/chrome_158_linux.json) — Google Chrome 158 (Linux)
+* [baselines/chrome_windows_158.json](baselines/chrome_windows_158.json) — Google Chrome 158 (Windows)
 
 ### Critérios Avaliados no Score (0 a 100%)
 

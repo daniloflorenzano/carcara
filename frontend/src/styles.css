@@ -412,6 +412,19 @@ body.is-col-resizing * {
   color: var(--accent);
 }
 
+.about-version {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-2xs);
+  font-weight: 600;
+  background: var(--bg-chip);
+  color: var(--text-dim);
+  border: 1px solid var(--border-strong);
+  vertical-align: middle;
+}
+
 .about-dialog-subtitle {
   margin: 2px 0 0;
   font-size: var(--font-size-xs);

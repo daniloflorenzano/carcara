@@ -12,9 +12,10 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"carcara/internal/parity"
-	"carcara/internal/report"
-	"carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/report"
+	"github.com/daniloflorenzano/carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/version"
 )
 
 // Options configures the embedded Carcara MCP server.
@@ -70,7 +71,7 @@ func New(opts Options) *Server {
 		opts: opts,
 		mcpSrv: server.NewMCPServer(
 			"carcara-parity-analyzer",
-			"1.0.0",
+			version.Version,
 			server.WithToolCapabilities(false),
 			server.WithResourceCapabilities(false, false),
 			server.WithRecovery(),

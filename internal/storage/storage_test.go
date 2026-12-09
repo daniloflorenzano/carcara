@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"carcara/internal/inspector"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 func TestFilterEngineCompilation(t *testing.T) {

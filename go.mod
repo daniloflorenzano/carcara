@@ -1,4 +1,4 @@
-module carcara
+module github.com/daniloflorenzano/carcara
 
 go 1.26.1
 

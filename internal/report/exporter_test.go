@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"carcara/internal/inspector"
-	"carcara/internal/parity"
-	"carcara/internal/storage"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/storage"
 )
 
 func TestReportExporters(t *testing.T) {

@@ -12,9 +12,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"carcara/internal/inspector"
-	"carcara/internal/parity"
-	"carcara/internal/proxy"
+	"github.com/daniloflorenzano/carcara/internal/inspector"
+	"github.com/daniloflorenzano/carcara/internal/parity"
+	"github.com/daniloflorenzano/carcara/internal/proxy"
 )
 
 // SessionSummary is the lightweight row projected to the UI session list and MCP list_sessions.

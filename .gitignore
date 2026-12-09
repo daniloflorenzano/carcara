@@ -1,0 +1,9 @@
+/carcara
+/carcara.exe
+/dist/
+/dummy
+frontend/node_modules/
+.carcara/
+*.db
+*.db-wal
+*.db-shm
