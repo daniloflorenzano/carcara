@@ -1,58 +1,60 @@
 # Carcará — Browser Networking & TLS Parity Analyzer
 
-O **Carcará** é uma aplicação desktop e CLI de pesquisa em *Browser Networking* que atua como um **proxy MITM observador** (passivo) e analisador de conformidade de protocolos. Ele intercepta o tráfego de navegadores ou clientes HTTP customizados, extrai os bytes brutos do `ClientHello` TLS e dos frames iniciais HTTP/2 *antes* de qualquer terminação ou modificação, e avalia o quão próximo o cliente se comporta em relação a um navegador de referência (*baseline*), como o Google Chrome.
+> **Language:** **English** | [Português (Brasil)](README.pt-BR.md)
+
+**Carcará** is a desktop and CLI research tool for *Browser Networking* that acts as a **passive MITM observer proxy** and protocol parity analyzer. It intercepts traffic from browsers or custom HTTP clients, extracts raw TLS `ClientHello` wire bytes and initial HTTP/2 frames *before* any termination or modification, and evaluates how closely the client behaves compared to a reference browser (*baseline*) such as Google Chrome.
 
 ---
 
-## Sumário
+## Table of Contents
 
-1. [Requisitos e Compilação](#1-requisitos-e-compilação)
-2. [Modos de Execução e Flags CLI](#2-modos-de-execução-e-flags-cli)
-3. [Conectando um Navegador ou Cliente ao Proxy](#3-conectando-um-navegador-ou-cliente-ao-proxy)
-4. [Manual da Interface Desktop (Estilo Wireshark)](#4-manual-da-interface-desktop-estilo-wireshark)
-5. [Sintaxe dos Filtros de Exibição (*Display Filters*)](#5-sintaxe-dos-filtros-de-exibição-display-filters)
-6. [Motor de Paridade e Perfis *Baseline*](#6-motor-de-paridade-e-perfis-baseline)
-7. [Exportação de Relatórios Estáticos](#7-exportação-de-relatórios-estáticos)
-8. [Servidor MCP Embarcado (Integração com IA)](#8-servidor-mcp-embarcado-integração-com-ia)
-9. [Solução de Problemas](#9-solução-de-problemas)
+1. [Requirements and Building](#1-requirements-and-building)
+2. [Execution Modes and CLI Flags](#2-execution-modes-and-cli-flags)
+3. [Connecting a Browser or Client to the Proxy](#3-connecting-a-browser-or-client-to-the-proxy)
+4. [Desktop UI Manual (Wireshark-Style)](#4-desktop-ui-manual-wireshark-style)
+5. [Display Filter Syntax](#5-display-filter-syntax)
+6. [Parity Engine and Baseline Profiles](#6-parity-engine-and-baseline-profiles)
+7. [Static Report Export](#7-static-report-export)
+8. [Embedded MCP Server (AI Integration)](#8-embedded-mcp-server-ai-integration)
+9. [Troubleshooting](#9-troubleshooting)
 
 ---
 
-## 1. Requisitos e Compilação
+## 1. Requirements and Building
 
-### Binários Pré-compilados (v1.0.0)
+### Prebuilt Binaries (v1.0.0)
 
-Binários prontos para **Linux** (`amd64`, `arm64`), **macOS** (`arm64`, `amd64`) e **Windows** (`amd64`) estão disponíveis na página de releases da versão `v1.0.0`:
+Prebuilt binaries for **Linux** (`amd64`, `arm64`), **macOS** (`arm64`, `amd64`), and **Windows** (`amd64`) are available on the `v1.0.0` releases page:
 
-* [Releases no GitHub (`daniloflorenzano/carcara`)](https://github.com/daniloflorenzano/carcara/releases)
+* [GitHub Releases (`daniloflorenzano/carcara`)](https://github.com/daniloflorenzano/carcara/releases)
 
-### Dependências de Build (Linux)
+### Build Dependencies (Linux)
 
-* **Go** 1.23+ (testado com Go 1.26)
-* **Node.js** e **npm** (para compilar a interface em `frontend/`)
-* Bibliotecas de sistema para a janela desktop Wails v3 (GTK3 / WebKit2GTK):
+* **Go** 1.23+ (tested with Go 1.26)
+* **Node.js** and **npm** (to build the UI in `frontend/`)
+* System libraries for the Wails v3 desktop window (GTK3 / WebKit2GTK):
   * `gtk+-3.0`
   * `webkit2gtk-4.1`
   * `libsoup-3.0`
 
-> O binário final embarca o frontend (`frontend/dist`) e utiliza SQLite Pure Go (`modernc.org/sqlite`), não exigindo `libpcap`, Python ou runtimes externos em tempo de execução.
+> The final binary embeds the frontend (`frontend/dist`) and uses pure-Go SQLite (`modernc.org/sqlite`), requiring no `libpcap`, Python, or external runtimes at runtime.
 
-### Compilando do Zero
+### Building from Source
 
 ```bash
-# 1. Compilar o frontend TypeScript + React
+# 1. Build the TypeScript + React frontend
 cd frontend
 npm install
 npm run build
 cd ..
 
-# 2. Compilar o binário único (utilizando backend GTK3 / WebKit2GTK-4.1)
+# 2. Build the single binary (using the GTK3 / WebKit2GTK-4.1 backend)
 go build -tags gtk3 -o carcara .
 ```
 
-### Cross-Compilação (macOS e Windows)
+### Cross-Compilation (macOS and Windows)
 
-O Carcará suporta compilação pura em Go para macOS (via Wails v3 `purego`) e Windows (via WebView2):
+Carcará supports pure-Go cross-compilation for macOS (via Wails v3 `purego`) and Windows (via WebView2):
 
 ```bash
 # macOS (Apple Silicon / Intel)
@@ -63,7 +65,7 @@ GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -tags purego -o carcara .
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -o carcara.exe .
 ```
 
-### Executando os Testes Automatizados
+### Running Automated Tests
 
 ```bash
 go test -tags gtk3 -v -race ./...
@@ -71,40 +73,40 @@ go test -tags gtk3 -v -race ./...
 
 ---
 
-## 2. Modos de Execução e Flags CLI
+## 2. Execution Modes and CLI Flags
 
-O binário `./carcara` opera em três modos principais:
+The `./carcara` binary operates in three main modes:
 
-| Modo | Comando | Descrição |
+| Mode | Command | Description |
 | :--- | :--- | :--- |
-| **Desktop GUI (padrão)** | `./carcara` | Abre a interface desktop Wails v3 e inicia o servidor MCP HTTP embarcado. |
-| **Headless (CLI)** | `./carcara --headless` | Inicia o proxy MITM e o servidor MCP HTTP sem abrir janela gráfica. Imprime o endereço do proxy, caminho da CA e hash SPKI no `stdout`. |
-| **MCP Stdio** | `./carcara --mcp` | Executa apenas o servidor MCP sobre `stdin`/`stdout` (JSON-RPC) para integração direta com agentes e IDEs. |
+| **Desktop GUI (default)** | `./carcara` | Launches the Wails v3 desktop interface and starts the embedded HTTP MCP server. |
+| **Headless (CLI)** | `./carcara --headless` | Starts the MITM proxy and HTTP MCP server without opening a GUI window. Prints the proxy address, CA path, and SPKI hash to `stdout`. |
+| **MCP Stdio** | `./carcara --mcp` | Runs only the MCP server over `stdin`/`stdout` (JSON-RPC) for direct integration with AI agents and IDEs. |
 
-### Flags Disponíveis
+### Available Flags
 
-| Flag | Padrão | Descrição |
+| Flag | Default | Description |
 | :--- | :--- | :--- |
-| `--listen` | `127.0.0.1:8080` | Endereço `host:porta` onde o proxy HTTP/HTTPS (`CONNECT`) escuta. |
-| `--upstream-mode` | `standard` | Modo de conexão *upstream*: `standard`, `utls_mirror` ou `passthrough`. |
-| `--upstream-proxy` | `""` | Proxy *upstream* opcional para encadear o tráfego de saída (`http://`, `https://`, `socks5://`, `socks5h://`). |
-| `--mcp-http` | `127.0.0.1:8081` | Endereço do servidor MCP Streamable HTTP (`/mcp`). Passe `""` para desativar. |
-| `--baselines` | `baselines` | Diretório onde ficam os perfis de referência (`*.json`). |
-| `--db` | `~/.config/carcara/carcara.db` | Caminho do banco SQLite (modo WAL) para persistência das sessões. |
-| `--ca-dir` | `~/.config/carcara/ca` | Diretório onde a CA raiz (`ca.crt` e `ca.key`) é gerada e armazenada. |
-| `--headless` | `false` | Executa proxy + MCP HTTP sem interface gráfica. |
-| `--mcp` | `false` | Executa o servidor MCP em modo `stdio`. |
-| `--version` | `false` | Exibe a versão do Carcará (`v1.0.0`) e encerra. |
+| `--listen` | `127.0.0.1:8080` | `host:port` address where the HTTP/HTTPS (`CONNECT`) proxy listens. |
+| `--upstream-mode` | `standard` | Upstream connection mode: `standard`, `utls_mirror`, or `passthrough`. |
+| `--upstream-proxy` | `""` | Optional upstream proxy to chain outbound traffic (`http://`, `https://`, `socks5://`, `socks5h://`). |
+| `--mcp-http` | `127.0.0.1:8081` | Address of the embedded Streamable HTTP MCP server (`/mcp`). Pass `""` to disable. |
+| `--baselines` | `baselines` | Directory containing reference baseline profiles (`*.json`). |
+| `--db` | `~/.config/carcara/carcara.db` | Path to the SQLite database (WAL mode) for session persistence. |
+| `--ca-dir` | `~/.config/carcara/ca` | Directory where the root CA (`ca.crt` and `ca.key`) is generated and stored. |
+| `--headless` | `false` | Runs proxy + MCP HTTP without a graphical window. |
+| `--mcp` | `false` | Runs the MCP server in `stdio` mode. |
+| `--version` | `false` | Prints the Carcará version (`v1.0.0`) and exits. |
 
 ---
 
-## 3. Conectando um Navegador ou Cliente ao Proxy
+## 3. Connecting a Browser or Client to the Proxy
 
-Na primeira execução, o Carcará gera automaticamente uma Autoridade Certificadora (CA) raiz ECDSA P-256 em `--ca-dir` (`ca.crt` e `ca.key`) e calcula seu **SPKI Hash** (SHA-256 em Base64).
+On first run, Carcará automatically generates an ECDSA P-256 root Certificate Authority (CA) in `--ca-dir` (`ca.crt` and `ca.key`) and computes its Base64 SHA-256 **SPKI Hash**.
 
-### Opção A — Google Chrome / Chromium (Recomendado, sem instalar CA no sistema)
+### Option A — Google Chrome / Chromium (Recommended, no system CA install required)
 
-Você pode iniciar uma instância isolada do Chrome apontando para o proxy e confiando temporariamente na CA local via SPKI hash. Na interface gráfica, clique em **Copy Chrome Proxy Cmd** na barra superior para copiar o comando pronto, ou execute no terminal (substituindo `<SPKI_HASH>` pelo valor exibido no rodapé da UI ou na saída do `--headless`):
+You can launch an isolated Chrome instance pointing to the proxy and temporarily trusting the local CA via SPKI hash. In the desktop UI, click **Copy Chrome Cmd** in the toolbar (or **Export → Copy Chrome Proxy Command** in the menu bar) to copy the ready-to-run command, or run it in your terminal (replacing `<SPKI_HASH>` with the value shown in the UI footer or `--headless` output):
 
 ```bash
 google-chrome-stable \
@@ -113,113 +115,113 @@ google-chrome-stable \
   --user-data-dir=/tmp/chrome-parity-test
 ```
 
-### Opção B — `curl` ou Clientes HTTP Customizados
+### Option B — `curl` or Custom HTTP Clients
 
-Para comparar um cliente de linha de comando ou sua própria biblioteca HTTP contra o baseline de navegador:
+To compare a command-line client or your own HTTP library against a browser baseline:
 
 ```bash
-# Usando o certificado da CA local
+# Using the local CA certificate
 curl --proxy http://127.0.0.1:8080 \
      --cacert ~/.config/carcara/ca/ca.crt \
      https://www.google.com/
 
-# Ou via variáveis de ambiente
-HTTPS_PROXY=http://127.0.0.1:8080 SSL_CERT_FILE=~/.config/carcara/ca/ca.crt ./meu-cliente
+# Or via environment variables
+HTTPS_PROXY=http://127.0.0.1:8080 SSL_CERT_FILE=~/.config/carcara/ca/ca.crt ./my-client
 ```
 
-### Modos de Conexão *Upstream*
+### Upstream Connection Modes
 
-* **`standard`**: O Carcará termina o TLS do cliente usando `crypto/tls` e abre uma nova conexão TLS padrão Go para o servidor de destino.
-* **`utls_mirror`**: O Carcará espelha o `ClientHello` capturado do cliente na perna *upstream* usando `refraction-networking/utls` (com fallback para `HelloChrome_Auto`). Ideal ao testar sites protegidos por CDN/WAF para evitar bloqueios ou respostas distorcidas.
-* **`passthrough`**: Captura e disseca o `ClientHello` bruto na entrada e repassa os bytes TCP sem terminar o TLS. Útil quando você quer inspecionar apenas o handshake TLS sem descriptografar o tráfego HTTP/2.
-
----
-
-## 4. Manual da Interface Desktop (Estilo Wireshark)
-
-A interface é organizada em **barra superior**, **barra de filtro** e **3 painéis horizontais redimensionáveis** (arraste os divisores entre os painéis para ajustar as alturas).
-
-### Barra Superior (*Toolbar*)
-
-* **Start Capture / Stop Capture**: Inicia ou para o listener do proxy MITM no endereço informado no campo **Proxy** (`127.0.0.1:8080` por padrão). O campo de endereço fica bloqueado enquanto a captura está ativa.
-* **Clear**: Apaga todas as sessões armazenadas no SQLite e zera o rastreador de retomada em memória.
-* **Upstream**: Alterna ao vivo entre `Standard TLS`, `uTLS Mirror` e `Passthrough`.
-* **Up Proxy**: Campo opcional para encadear as conexões de saída através de um proxy *upstream* (`http://`, `https://`, `socks5://` ou `socks5h://`, com suporte a `usuario:senha@host:porta`). Use o botão toggle **On / Off** (ou pressione `Enter` no campo) para ativar ou desativar ao vivo mantendo a URL digitada.
-* **Baseline**: Seleciona o perfil de referência alvo (ex.: `Google Chrome 158 (Linux)`) ou `(None — Raw Only)`. Ao trocar o baseline, as sessões armazenadas são reavaliadas automaticamente.
-* **Export (`MD` / `JSON` / `HTML`)**: Exporta a sessão selecionada — ou todas as sessões correspondentes ao filtro atual, se nenhuma estiver selecionada.
-* **Copy Chrome Proxy Cmd**: Copia para a área de transferência o comando pronto do Chrome com `--proxy-server` e `--ignore-certificate-errors-spki-list`.
-* **Indicador MCP**: Mostra o status e o endereço do servidor MCP HTTP embarcado (`MCP 127.0.0.1:8081`).
-
-### Painel 1 — Lista de Conexões / Sessões
-
-Tabela virtualizada de alta performance (paginada sob demanda no SQLite). Suporta navegação via teclado com as setas **`↑`** e **`↓`** após clicar na lista.
-
-Colunas exibidas:
-* **No.**: Número sequencial da sessão capturada.
-* **Time**: Horário UTC da captura (`HH:MM:SS.mmm`).
-* **Delta (RTT)**: Duração do handshake TLS em milissegundos.
-* **Source**: IP e porta de origem do cliente.
-* **Destination (SNI)**: Hostname SNI extraído do `ClientHello` (ou destino do `CONNECT`).
-* **Protocol**: Versão TLS e protocolo ALPN negociado (ex.: `TLS 1.3 / H2`).
-* **Parity Score**: Badge colorido de conformidade (`>= 95%` verde, `70–94%` amarelo, `< 70%` vermelho).
-* **PQC**: Indica se o cliente anunciou grupo híbrido pós-quântico (ex.: `X25519MLKEM768`) ou `No PQC`.
-* **1-RTT PSK**: Indica se a conexão foi um *Full Handshake* (`Full`) ou uma retomada TLS 1.3 via ticket (`1-RTT PSK`).
-* **Info**: Resumo do handshake e do primeiro método/caminho HTTP observado (ex.: `ClientHello (1-RTT PSK) → GET /robots.txt`).
-
-### Painel 2 — Árvore de Inspeção e Diff de Paridade
-
-Exibe a dissecção hierárquica expansível da sessão selecionada em quatro ramos principais:
-
-1. **Frame / TCP Metadata**: Endereços, modo upstream, ALPN, overhead de inspeção em microssegundos (`µs`) e histórico acumulado de retomadas (`PSK / total`) para o mesmo SNI.
-2. **TLS ClientHello Analysis**: `JA4`, `JA4_r`, versão TLS máxima, status **GREASE**, status **PQC** (`supported_groups` e `key_share`), **1-RTT PSK / 0-RTT**, `ALPS`, `ECH`, lista de *Cipher Suites* e todas as **TLS Extensions** na ordem exata capturada.
-   * Campos que divergem do baseline selecionado aparecem destacados em vermelho (`CRITICAL`) ou amarelo (`WARNING`).
-   * **Sincronização com o Painel 3**: Clicar em qualquer campo ou extensão seleciona e rola automaticamente para os bytes correspondentes no dump hexadecimal.
-3. **HTTP/2 Settings & Headers**: Exibe o *Akamai HTTP/2 Fingerprint*, parâmetros e ordem do frame `SETTINGS`, `WINDOW_UPDATE`, ordem dos pseudo-headers (`:method, :authority, :scheme, :path`), rota inicial e `User-Agent`.
-4. **Parity Audit Verdict**: Lista todas as divergências encontradas (`CRITICAL`, `WARNING`, `INFO`) com comparação **Expected vs. Actual**.
-* Botão **Save Session as Baseline**: Converte a sessão selecionada diretamente em um novo arquivo `.json` dentro de `baselines/`.
-
-### Painel 3 — Visualizador Bruto (*Raw Wire Viewer*)
-
-* **Hex / ASCII Dump**: Exibe os bytes brutos exatos do `ClientHello` em linhas de 16 bytes (`offset | hex | ASCII`). Ao clicar em qualquer byte no dump, o Carcará identifica e destaca o campo/extensão correspondente.
-* **Raw JSON**: Exibe o payload estruturado completo da sessão (útil para inspeção rápida ou cópia).
+* **`standard`**: Carcará terminates client TLS using `crypto/tls` and opens a fresh standard Go TLS connection to the target server.
+* **`utls_mirror`**: Carcará mirrors the captured client `ClientHello` on the upstream leg using `refraction-networking/utls` (falling back to `HelloChrome_Auto`). Ideal when testing CDN/WAF-protected sites to avoid blocks or altered responses.
+* **`passthrough`**: Captures and dissects the raw incoming `ClientHello` and forwards raw TCP bytes without terminating TLS. Useful when you only want to inspect the TLS handshake without decrypting HTTP/2 traffic.
 
 ---
 
-## 5. Sintaxe dos Filtros de Exibição (*Display Filters*)
+## 4. Desktop UI Manual (Wireshark-Style)
 
-A barra de filtro valida a sintaxe em tempo real (borda verde quando válida, vermelha quando inválida) e traduz a expressão para consultas SQL parametrizadas no SQLite.
+The interface is organized into a **top menu bar & toolbar**, a **display filter bar**, and **3 resizable horizontal panes** (drag the splitters between panes to adjust heights).
 
-### Operadores Suportados
+### Toolbar
 
-* Comparação: `==`, `!=`, `<`, `<=`, `>`, `>=`, `contains`
-* Lógicos: `&&` (ou `and`), `||` (ou `or`), `!` (ou `not`), parênteses `(...)`
-* Busca rápida livre: digitar apenas um termo (ex.: `google.com`) busca em `sni`, `destination`, `ja4`, `protocol` e `info`.
+* **Start Capture / Stop Capture**: Starts or stops the MITM proxy listener on the address entered in **Proxy** (`127.0.0.1:8080` by default). The address input is locked while capture is active.
+* **Clear**: Deletes all sessions stored in SQLite and resets the in-memory resumption tracker.
+* **Upstream**: Live-switches between `Standard TLS`, `uTLS Mirror`, and `Passthrough`.
+* **Up Proxy**: Optional field to chain outbound connections through an upstream proxy (`http://`, `https://`, `socks5://`, or `socks5h://`, supporting `user:pass@host:port`). Use the **On / Off** toggle button (or press `Enter` in the field) to enable or disable it live while preserving the entered URL.
+* **Baseline**: Selects the target reference profile (e.g., `Google Chrome 158 (Linux)`) or `(None — Raw Only)`. Switching baselines automatically re-evaluates stored sessions.
+* **Export (`MD` / `JSON` / `HTML`)**: Exports the selected session — or all sessions matching the current filter if none is selected.
+* **Copy Chrome Cmd**: Copies the ready-to-run Chrome command with `--proxy-server` and `--ignore-certificate-errors-spki-list` to the clipboard.
+* **MCP Indicator**: Shows the status and address of the embedded HTTP MCP server (`MCP 127.0.0.1:8081`).
 
-### Campos Disponíveis
+### Pane 1 — Session / Connection List
 
-| Campo | Aliases | Tipo | Exemplo |
+High-performance virtualized table (on-demand SQLite pagination). Supports keyboard navigation with **`↑`** and **`↓`** arrow keys after clicking the list, as well as resizable columns.
+
+Displayed columns:
+* **No.**: Sequential captured session number.
+* **Time**: Capture UTC timestamp (`HH:MM:SS.mmm`).
+* **Delta (RTT)**: TLS handshake duration in milliseconds.
+* **Source**: Client source IP and port.
+* **Destination (SNI)**: SNI hostname extracted from `ClientHello` (or `CONNECT` target).
+* **Protocol**: TLS version and negotiated ALPN protocol (e.g., `TLS 1.3 / H2`).
+* **Parity Score**: Color-coded conformance badge (`>= 95%` green, `70–94%` yellow, `< 70%` red).
+* **PQC**: Indicates whether the client advertised a post-quantum hybrid group (e.g., `X25519MLKEM768`) or `No PQC`.
+* **1-RTT PSK**: Indicates whether the connection was a *Full Handshake* (`Full`) or a TLS 1.3 ticket resumption (`1-RTT PSK`).
+* **Info**: Summary of the handshake and first observed HTTP method/path (e.g., `ClientHello (1-RTT PSK) → GET /robots.txt`).
+
+### Pane 2 — Inspection Tree & Parity Diff
+
+Displays an expandable hierarchical dissection of the selected session across four main branches:
+
+1. **Frame / TCP Metadata**: Addresses, upstream mode, ALPN, inspection overhead in microseconds (`µs`), and accumulated resumption history (`PSK / total`) for the same SNI.
+2. **TLS ClientHello Analysis**: `JA4`, `JA4_r`, maximum TLS version, **GREASE** status, **PQC** status (`supported_groups` and `key_share`), **1-RTT PSK / 0-RTT**, `ALPS`, `ECH`, *Cipher Suites* list, and all **TLS Extensions** in exact captured wire order.
+   * Fields diverging from the active baseline are highlighted in red (`CRITICAL`) or yellow (`WARNING`).
+   * **Sync with Pane 3**: Clicking any field or extension automatically selects and scrolls to the corresponding bytes in the hex dump.
+3. **HTTP/2 Settings & Headers**: Displays the *Akamai HTTP/2 Fingerprint*, `SETTINGS` frame parameters and order, `WINDOW_UPDATE`, `HEADERS` priority and coalescing, pseudo-header order (`:method, :authority, :scheme, :path`), wire-order headers with HPACK encoding details, initial route, and `User-Agent`.
+4. **Parity Audit Verdict**: Lists all detected divergences (`CRITICAL`, `WARNING`, `INFO`) with **Expected vs. Actual** comparison.
+* **Save Session as Baseline** button: Converts the selected session directly into a new `.json` file inside `baselines/`.
+
+### Pane 3 — Raw Wire Viewer
+
+* **Hex / ASCII Dump**: Shows the exact raw bytes of `ClientHello` in 16-byte rows (`offset | hex | ASCII`). Clicking any byte in the dump highlights the corresponding field/extension.
+* **Raw JSON**: Displays the complete structured session payload for quick inspection or copying.
+
+---
+
+## 5. Display Filter Syntax
+
+The filter bar validates syntax in real time (green border when valid, red when invalid) and compiles expressions into parameterized SQLite queries.
+
+### Supported Operators
+
+* Comparison: `==`, `!=`, `<`, `<=`, `>`, `>=`, `contains`
+* Logical: `&&` (or `and`), `||` (or `or`), `!` (or `not`), parentheses `(...)`
+* Free-text quick search: typing a bare term (e.g., `google.com`) searches across `sni`, `destination`, `ja4`, `protocol`, and `info`.
+
+### Available Fields
+
+| Field | Aliases | Type | Example |
 | :--- | :--- | :--- | :--- |
-| `sni` | `host` | texto | `sni == "www.google.com"` |
-| `destination` | `dst` | texto | `dst contains ":443"` |
-| `source` | `src` | texto | `src contains "127.0.0.1"` |
-| `protocol` | `proto` | texto | `protocol contains "H2"` |
-| `parity.score` | `score` | inteiro | `parity.score < 90` |
-| `tls.pqc` | `pqc` | booleano | `tls.pqc == false` |
-| `tls.pqc_keyshare` | — | booleano | `tls.pqc_keyshare == true` |
-| `tls.psk` | `psk`, `tls.resumed` | booleano | `tls.psk == true` |
-| `tls.early_data` | — | booleano | `tls.early_data == true` |
-| `tls.grease` | — | booleano | `tls.grease == false` |
-| `tls.ja4` | `ja4` | texto | `tls.ja4 contains "t13d"` |
-| `http2.akamai` | `akamai` | texto | `http2.akamai contains "15663105"` |
-| `http.method` | `method` | texto | `http.method == "POST"` |
-| `http.path` | — | texto | `http.path contains "/api"` |
-| `http.ua` | `user_agent` | texto | `http.ua contains "Chrome/158"` |
-| `alpn` | — | texto | `alpn == "h2"` |
-| `upstream` | — | texto | `upstream == "utls_mirror"` |
-| `no` / `id` | — | inteiro | `no >= 10` |
-| `handshake_ms` | — | decimal | `handshake_ms > 2.0` |
+| `sni` | `host` | string | `sni == "www.google.com"` |
+| `destination` | `dst` | string | `dst contains ":443"` |
+| `source` | `src` | string | `src contains "127.0.0.1"` |
+| `protocol` | `proto` | string | `protocol contains "H2"` |
+| `parity.score` | `score` | integer | `parity.score < 90` |
+| `tls.pqc` | `pqc` | boolean | `tls.pqc == false` |
+| `tls.pqc_keyshare` | — | boolean | `tls.pqc_keyshare == true` |
+| `tls.psk` | `psk`, `tls.resumed` | boolean | `tls.psk == true` |
+| `tls.early_data` | — | boolean | `tls.early_data == true` |
+| `tls.grease` | — | boolean | `tls.grease == false` |
+| `tls.ja4` | `ja4` | string | `tls.ja4 contains "t13d"` |
+| `http2.akamai` | `akamai` | string | `http2.akamai contains "15663105"` |
+| `http.method` | `method` | string | `http.method == "POST"` |
+| `http.path` | — | string | `http.path contains "/api"` |
+| `http.ua` | `user_agent` | string | `http.ua contains "Chrome/158"` |
+| `alpn` | — | string | `alpn == "h2"` |
+| `upstream` | — | string | `upstream == "utls_mirror"` |
+| `no` / `id` | — | integer | `no >= 10` |
+| `handshake_ms` | — | float | `handshake_ms > 2.0` |
 
-### Exemplos de Filtros Combinados
+### Combined Filter Examples
 
 ```text
 sni == "www.google.com" && parity.score < 90
@@ -229,82 +231,82 @@ protocol contains "H2" && !(tls.psk == true)
 
 ---
 
-## 6. Motor de Paridade e Perfis *Baseline*
+## 6. Parity Engine and Baseline Profiles
 
-O projeto inclui perfis calibrados empiricamente a partir do Google Chrome 158:
+The repository includes empirically calibrated Google Chrome 158 profiles:
 
 * [baselines/chrome_158_linux.json](baselines/chrome_158_linux.json) — Google Chrome 158 (Linux)
 * [baselines/chrome_windows_158.json](baselines/chrome_windows_158.json) — Google Chrome 158 (Windows)
 
-### Critérios Avaliados no Score (0 a 100%)
+### Score Criteria (0 to 100%)
 
-* **Versão TLS**: Verifica se o cliente suporta TLS 1.3 (`0x0304`) quando exigido pelo baseline (`CRITICAL` se inferior).
-* **GREASE (RFC 8701)**: Verifica a presença de valores GREASE em cipher suites, extensões, grupos ou versões (`WARNING` se ausente).
-* **Criptografia Pós-Quântica (PQC)**: Verifica a presença de grupos híbridos (ex.: `X25519MLKEM768`) em `supported_groups` (`CRITICAL` se ausente) e o envio efetivo da chave pública em `key_share` (`WARNING` se ausente ou fora de ordem).
-* **Cipher Suites & Extensões**: Verifica conjunto de cipher suites e extensões modernas (`compress_certificate`, `encrypted_client_hello`, `application_settings`/`application_settings_new`, `psk_key_exchange_modes`, etc.).
-  * *Nota*: Navegadores modernos permutam aleatoriamente a ordem das extensões TLS a cada conexão; o motor reporta variação de ordem apenas como `INFO` (sem penalidade) e valida que `pre_shared_key` seja a última extensão conforme a RFC 8446.
-* **ALPN, JA4 & Akamai HTTP/2**: Verifica suporte a `h2`, compatibilidade do template `JA4` (aceitando o delta esperado em retomadas 1-RTT PSK) e correspondência de `SETTINGS`, `WINDOW_UPDATE` e ordem dos pseudo-headers `:method,:authority,:scheme,:path`.
-* **Retomada 1-RTT PSK**: Se o cliente abre múltiplas conexões para o mesmo SNI sem reutilizar tickets de sessão (`NewSessionTicket`), registra alerta (`WARNING`).
+* **TLS Version**: Checks whether the client supports TLS 1.3 (`0x0304`) when required by the baseline (`CRITICAL` if lower).
+* **GREASE (RFC 8701)**: Verifies GREASE values in cipher suites, extensions, groups, or supported versions (`WARNING` if missing).
+* **Post-Quantum Cryptography (PQC)**: Verifies hybrid groups (e.g., `X25519MLKEM768`) in `supported_groups` (`CRITICAL` if missing) and actual public key share transmission in `key_share` (`WARNING` if missing or out of order).
+* **Cipher Suites & Extensions**: Checks cipher suite set and modern TLS extensions (`compress_certificate`, `encrypted_client_hello`, `application_settings`/`application_settings_new`, `psk_key_exchange_modes`, etc.).
+  * *Note*: Modern browsers randomize TLS extension order per connection; the engine reports extension order differences as `INFO` only (no score penalty) while enforcing that `pre_shared_key` remains the last extension per RFC 8446.
+* **ALPN, JA4 & Akamai HTTP/2**: Checks `h2` support, `JA4` template compatibility (allowing the expected delta on 1-RTT PSK resumptions), and `SETTINGS`, `WINDOW_UPDATE`, and `:method,:authority,:scheme,:path` pseudo-header ordering.
+* **1-RTT PSK Resumption**: If a client opens multiple connections to the same SNI without reusing session tickets (`NewSessionTicket`), logs a `WARNING`.
 
-### Adicionando Novos Baselines
+### Adding New Baselines
 
-Basta colocar novos arquivos `.json` na pasta `baselines/` (ou usar o botão **Save Session as Baseline** na UI / a tool MCP `export_session_as_baseline`). Não é necessário recompilar a aplicação.
-
----
-
-## 7. Exportação de Relatórios Estáticos
-
-Os relatórios podem ser exportados diretamente pela barra superior (`MD`, `JSON`, `HTML`):
-
-* Se uma sessão estiver selecionada no Painel 1, o relatório detalha essa sessão.
-* Se nenhuma sessão estiver selecionada, exporta todas as sessões visíveis no filtro atual (até 500 sessões).
-* Além do download na interface, uma cópia é salva automaticamente em `~/.config/carcara/reports/carcara-parity-report-<timestamp>.<ext>`.
+Place additional `.json` files in `baselines/` (or use **Save Session as Baseline** in the UI / the `export_session_as_baseline` MCP tool). No recompilation is required.
 
 ---
 
-## 8. Servidor MCP Embarcado (Integração com IA)
+## 7. Static Report Export
 
-O Carcará expõe um servidor **Model Context Protocol (MCP)** para que assistentes de IA inspecionem capturas armazenadas no SQLite.
+Reports can be exported directly from the menu bar or toolbar (`MD`, `JSON`, `HTML`):
 
-### Transportes
+* If a session is selected in Pane 1, the report covers that session.
+* If no session is selected, all sessions matching the current filter (up to 500) are exported.
+* In addition to the browser download, a copy is automatically saved to `~/.config/carcara/reports/carcara-parity-report-<timestamp>.<ext>`.
 
-* **Streamable HTTP / SSE** (ativo por padrão junto com a GUI e no `--headless`):
+---
+
+## 8. Embedded MCP Server (AI Integration)
+
+Carcará exposes a **Model Context Protocol (MCP)** server so AI assistants can inspect captures stored in SQLite.
+
+### Transports
+
+* **Streamable HTTP / SSE** (enabled by default alongside the GUI and in `--headless` mode):
   `http://127.0.0.1:8081/mcp`
-* **Stdio** (para clientes MCP locais como IDEs e CLIs):
+* **Stdio** (for local MCP clients such as IDEs and CLIs):
   ```json
   {
     "mcpServers": {
       "carcara": {
-        "command": "/caminho/para/carcara",
-        "args": ["--mcp", "--baselines", "/caminho/para/baselines"]
+        "command": "/path/to/carcara",
+        "args": ["--mcp", "--baselines", "/path/to/baselines"]
       }
     }
   }
   ```
 
-### Tools MCP Disponíveis
+### Available MCP Tools
 
-* `list_sessions(limit, host_filter, max_parity_score)` — Lista sessões capturadas com resumo de paridade.
-* `get_session_parity_diff(session_id, baseline_name)` — Retorna comparação campo a campo contra o baseline informado.
-* `inspect_raw_handshake(session_id)` — Retorna o `ClientHello` decodificado (extensões, GREASE, PQC, `key_share`, frames H2) e o hex bruto.
-* `analyze_host_resumption(sni)` — Analisa todas as conexões históricas de um domínio para verificar suporte real a 1-RTT PSK, 0-RTT e latência média.
-* `list_baselines()` — Lista os perfis carregados de `baselines/`.
-* `export_session_as_baseline(session_id, baseline_name, display_name)` — Converte uma captura limpa em arquivo JSON normalizado dentro de `baselines/`.
+* `list_sessions(limit, host_filter, max_parity_score)` — Lists captured sessions with parity score summaries.
+* `get_session_parity_diff(session_id, baseline_name)` — Returns a field-by-field comparison against the specified baseline.
+* `inspect_raw_handshake(session_id)` — Returns the decoded `ClientHello` (extensions, GREASE, PQC, `key_share`, H2 frames) and raw hex bytes.
+* `analyze_host_resumption(sni)` — Analyzes all historical connections for a domain to verify 1-RTT PSK, 0-RTT support, and average handshake latency.
+* `list_baselines()` — Lists profiles loaded from `baselines/`.
+* `export_session_as_baseline(session_id, baseline_name, display_name)` — Converts a clean capture into a normalized baseline JSON file in `baselines/`.
 
-### Resources MCP Disponíveis
+### Available MCP Resources
 
-* `parity://sessions/latest/report` (`text/markdown`) — Relatório Markdown da última sessão capturada.
-* `parity://baselines/{name}` (`application/json`) — Esquema JSON completo de um baseline específico.
+* `parity://sessions/latest/report` (`text/markdown`) — Markdown parity report for the latest captured session.
+* `parity://baselines/{name}` (`application/json`) — Full JSON schema of a specific baseline profile.
 
 ---
 
-## 9. Solução de Problemas
+## 9. Troubleshooting
 
-* **Erro de build `Package webkitgtk-6.0 was not found`**:
-  Compile explicitamente com a tag `-tags gtk3`: `go build -tags gtk3 -o carcara .`.
-* **Navegador exibe erro de certificado ao acessar HTTPS**:
-  Certifique-se de que o Chrome foi iniciado com `--ignore-certificate-errors-spki-list=<SPKI_HASH>` (use o botão **Copy Chrome Proxy Cmd**) ou que o cliente confia no arquivo `ca.crt` em `~/.config/carcara/ca/ca.crt`.
-* **Porta `8080` ou `8081` já em uso**:
-  Altere as portas via barra superior (campo **Proxy**) ou pelas flags `--listen 127.0.0.1:9080 --mcp-http 127.0.0.1:9081`.
-* **Nenhum frame HTTP/2 aparece no Painel 2**:
-  Verifique se o modo *upstream* não está em `passthrough` (que não descriptografa a camada HTTP) ou se o cliente negociou apenas `http/1.1` no ALPN.
+* **Build error `Package webkitgtk-6.0 was not found`**:
+  Build explicitly with the `-tags gtk3` flag: `go build -tags gtk3 -o carcara .`.
+* **Browser shows a certificate error over HTTPS**:
+  Ensure Chrome was launched with `--ignore-certificate-errors-spki-list=<SPKI_HASH>` (use **Copy Chrome Cmd**) or that the client trusts `ca.crt` in `~/.config/carcara/ca/ca.crt`.
+* **Port `8080` or `8081` already in use**:
+  Change ports via the toolbar **Proxy** field or via `--listen 127.0.0.1:9080 --mcp-http 127.0.0.1:9081`.
+* **No HTTP/2 frames appear in Pane 2**:
+  Check that upstream mode is not set to `passthrough` (which does not decrypt the HTTP layer) and that the client negotiated `h2` via ALPN instead of `http/1.1` only.
