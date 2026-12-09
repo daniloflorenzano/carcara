@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,19 @@ import (
 	"carcara/internal/theme"
 )
 
+// DocsURL is the default GitHub README URL opened by Help -> Documentation.
+// Override at build time with -ldflags "-X main.DocsURL=..." or at runtime via CARCARA_DOCS_URL.
+var DocsURL = "https://github.com/carcara/carcara#readme"
+
+func resolvedDocsURL() string {
+	if raw := strings.TrimSpace(os.Getenv("CARCARA_DOCS_URL")); raw != "" {
+		if u, err := url.Parse(raw); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return u.String()
+		}
+	}
+	return DocsURL
+}
+
 // AppStatus describes the live runtime state of the proxy, CA, baseline, and embedded MCP server.
 type AppStatus struct {
 	ProxyRunning    bool   `json:"proxy_running"`
@@ -38,6 +52,7 @@ type AppStatus struct {
 	ActiveBaseline  string `json:"active_baseline"`
 	TotalSessions   int    `json:"total_sessions"`
 	ChromeLaunchCmd string `json:"chrome_launch_cmd"`
+	DocsURL         string `json:"docs_url"`
 }
 
 // FilterValidation reports Wireshark display filter syntax validity.
@@ -189,6 +204,7 @@ func (a *App) GetStatus() AppStatus {
 		ActiveBaseline:  activeBaseline,
 		TotalSessions:   total,
 		ChromeLaunchCmd: cmd,
+		DocsURL:         resolvedDocsURL(),
 	}
 }
 
@@ -467,6 +483,22 @@ func (a *App) GetTheme() theme.Palette {
 	return theme.LoadOmarchyTheme()
 }
 
+// OpenExternalURL validates an http/https URL and opens it in the user's default browser.
+func (a *App) OpenExternalURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("invalid external URL: only http and https URLs are permitted")
+	}
+	a.mu.Lock()
+	wApp := a.wailsApp
+	a.mu.Unlock()
+	if wApp != nil && wApp.Browser != nil {
+		return wApp.Browser.OpenURL(u.String())
+	}
+	return fmt.Errorf("external browser launcher unavailable in headless mode")
+}
+
 // EmitThemeChanged pushes an updated Omarchy palette to the frontend via Wails events.
 func (a *App) EmitThemeChanged(p theme.Palette) {
 	a.mu.Lock()
@@ -575,6 +607,10 @@ func (a *App) dispatchAPI(method string, args []json.RawMessage) (any, error) {
 		return a.ExportSessionAsBaseline(sid, name, displayName)
 	case "GetTheme":
 		return a.GetTheme(), nil
+	case "OpenExternalURL":
+		var rawURL string
+		_ = decodeArg(0, &rawURL)
+		return map[string]bool{"ok": true}, a.OpenExternalURL(rawURL)
 	default:
 		return nil, fmt.Errorf("unknown API method %q", method)
 	}

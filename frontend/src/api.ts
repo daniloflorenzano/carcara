@@ -103,5 +103,6 @@ export const api = {
   exportReport: (sessionID: number, filterExpr: string, baselineName: string, format: string) =>
     callBackend<ExportResult>("ExportReport", sessionID, filterExpr, baselineName, format),
   exportSessionAsBaseline: (sessionID: number, name: string, displayName: string) =>
-    callBackend<unknown>("ExportSessionAsBaseline", sessionID, name, displayName)
+    callBackend<unknown>("ExportSessionAsBaseline", sessionID, name, displayName),
+  openExternalURL: (url: string) => callBackend<void>("OpenExternalURL", url)
 };

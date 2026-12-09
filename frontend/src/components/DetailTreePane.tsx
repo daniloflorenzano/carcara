@@ -109,7 +109,12 @@ export const DetailTreePane: React.FC<DetailTreePaneProps> = ({
           Pane 2 — Protocol &amp; Parity Tree (#{s.session_number} &middot; {s.sni || s.destination})
         </span>
         {ch && (
-          <button className="btn" style={{ padding: "1px 7px", fontSize: 10.5 }} onClick={onSaveAsBaseline}>
+          <button
+            type="button"
+            className="btn"
+            style={{ padding: "1px 7px", fontSize: "var(--font-size-2xs)" }}
+            onClick={onSaveAsBaseline}
+          >
             Save Session as Baseline
           </button>
         )}

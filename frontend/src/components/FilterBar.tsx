@@ -53,6 +53,19 @@ export const FilterBar: React.FC<FilterBarProps> = ({ appliedFilter, onApply }) 
         Filter:
       </span>
       <div className="filter-input-wrap">
+        <svg
+          className="filter-icon"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M2.5 3.5h11l-4.2 5v4l-2.6-1.3V8.5l-4.2-5z"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinejoin="round"
+          />
+        </svg>
         <input
           type="text"
           className={`filter-input ${
@@ -82,7 +95,7 @@ export const FilterBar: React.FC<FilterBarProps> = ({ appliedFilter, onApply }) 
         <button
           key={q}
           type="button"
-          className="chip"
+          className={`chip ${appliedFilter === q ? "chip-active" : ""}`}
           onClick={() => {
             setDraft(q);
             onApply(q);

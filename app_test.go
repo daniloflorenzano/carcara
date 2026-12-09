@@ -47,8 +47,18 @@ func TestAppServiceAndAPIMiddleware(t *testing.T) {
 	}
 	defer func() { _, _ = appSvc.StopCapture() }()
 
-	if st.ActiveBaseline != "chrome_158_linux" || st.CASPKIHash == "" {
+	if st.ActiveBaseline != "chrome_158_linux" || st.CASPKIHash == "" || st.DocsURL == "" {
 		t.Fatalf("unexpected status: %+v", st)
+	}
+
+	if err := appSvc.OpenExternalURL("javascript:alert(1)"); err == nil {
+		t.Fatalf("expected error for javascript: scheme")
+	}
+	if err := appSvc.OpenExternalURL("file:///etc/passwd"); err == nil {
+		t.Fatalf("expected error for file: scheme")
+	}
+	if err := appSvc.OpenExternalURL("https://github.com/carcara/carcara#readme"); err == nil || err.Error() != "external browser launcher unavailable in headless mode" {
+		t.Fatalf("expected headless-unavailable error for valid https URL, got: %v", err)
 	}
 
 	if stUp, err := appSvc.SetUpstreamProxy("socks5://127.0.0.1:1080"); err != nil || stUp.UpstreamProxy != "socks5://127.0.0.1:1080" {

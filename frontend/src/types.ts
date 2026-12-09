@@ -11,7 +11,10 @@ export interface AppStatus {
   active_baseline: string;
   total_sessions: number;
   chrome_launch_cmd: string;
+  docs_url: string;
 }
+
+export type ThemePreference = "system" | "light" | "dark";
 
 export interface BaselineSummary {
   name: string;

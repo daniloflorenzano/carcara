@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, subscribeSessionCaptured, subscribeThemeChanged } from "./api";
 import { DetailTreePane } from "./components/DetailTreePane";
 import { FilterBar } from "./components/FilterBar";
+import { MenuBar } from "./components/MenuBar";
 import { RawViewerPane } from "./components/RawViewerPane";
 import { SessionListPane } from "./components/SessionListPane";
 import { Toolbar } from "./components/Toolbar";
@@ -11,13 +12,23 @@ import type {
   HighlightRange,
   SessionDetail,
   SessionSummary,
-  ThemePalette
+  ThemePalette,
+  ThemePreference
 } from "./types";
+
+const THEME_STORAGE_KEY = "carcara.theme";
+const FONT_SIZE_STORAGE_KEY = "carcara.fontSize";
+const MIN_FONT_SIZE = 10;
+const MAX_FONT_SIZE = 18;
+const DEFAULT_FONT_SIZE = 12;
+const DEFAULT_DOCS_URL = "https://github.com/carcara/carcara#readme";
 
 const OMAR_VAR_KEYS = [
   "--bg-root",
   "--bg-panel",
   "--bg-header",
+  "--bg-menubar",
+  "--bg-popover",
   "--bg-table-head",
   "--bg-btn",
   "--bg-btn-hover",
@@ -25,6 +36,7 @@ const OMAR_VAR_KEYS = [
   "--bg-hover",
   "--bg-selected",
   "--bg-splitter-hover",
+  "--bg-row-alt",
   "--border",
   "--border-row",
   "--border-strong",
@@ -41,8 +53,16 @@ const OMAR_VAR_KEYS = [
   "--raw-json",
   "--scrollbar-track",
   "--scrollbar-thumb",
-  "--scrollbar-thumb-hover"
+  "--scrollbar-thumb-hover",
+  "--shadow-popover"
 ];
+
+function clearOmarchyVars() {
+  const root = document.documentElement;
+  for (const key of OMAR_VAR_KEYS) {
+    root.style.removeProperty(key);
+  }
+}
 
 function applyThemePalette(palette: ThemePalette | null) {
   const root = document.documentElement;
@@ -50,9 +70,7 @@ function applyThemePalette(palette: ThemePalette | null) {
   if (!palette || palette.source !== "omarchy") {
     root.removeAttribute("data-theme");
     root.style.colorScheme = "";
-    for (const key of OMAR_VAR_KEYS) {
-      root.style.removeProperty(key);
-    }
+    clearOmarchyVars();
     return;
   }
 
@@ -77,6 +95,8 @@ function applyThemePalette(palette: ThemePalette | null) {
   setVar("--bg-panel", bg);
   setVar("--bg-root", palette.is_light ? darkBg : darkerBg);
   setVar("--bg-header", palette.is_light ? darkBg : lighterBg);
+  setVar("--bg-menubar", palette.is_light ? darkerBg : darkerBg);
+  setVar("--bg-popover", palette.is_light ? bg : lighterBg);
   setVar("--bg-table-head", palette.is_light ? darkerBg : lighterBg);
   setVar("--bg-btn", palette.is_light ? lighterBg : lighterBg);
   setVar("--bg-btn-hover", darkerBg);
@@ -84,6 +104,7 @@ function applyThemePalette(palette: ThemePalette | null) {
   setVar("--bg-hover", `color-mix(in srgb, ${sel} 45%, ${bg})`);
   setVar("--bg-selected", `color-mix(in srgb, ${accent} 18%, ${sel})`);
   setVar("--bg-splitter-hover", sel);
+  setVar("--bg-row-alt", `color-mix(in srgb, ${darkBg} 28%, ${bg})`);
   setVar("--border", darkerBg);
   setVar("--border-row", `color-mix(in srgb, ${darkerBg} 65%, ${bg})`);
   setVar("--border-strong", c.muted || sel);
@@ -101,6 +122,38 @@ function applyThemePalette(palette: ThemePalette | null) {
   setVar("--scrollbar-track", darkBg);
   setVar("--scrollbar-thumb", sel);
   setVar("--scrollbar-thumb-hover", mutedFg);
+  setVar(
+    "--shadow-popover",
+    palette.is_light
+      ? "0 8px 24px rgba(0, 0, 0, 0.14), 0 1px 3px rgba(0, 0, 0, 0.08)"
+      : "0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.28)"
+  );
+}
+
+function readStoredThemePreference(): ThemePreference {
+  try {
+    const v = localStorage.getItem(THEME_STORAGE_KEY);
+    if (v === "light" || v === "dark") return v;
+  } catch {
+    // Ignore storage access errors
+  }
+  return "system";
+}
+
+function clampFontSize(val: number): number {
+  if (!Number.isFinite(val)) return DEFAULT_FONT_SIZE;
+  return Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, Math.round(val)));
+}
+
+function readStoredFontSize(): number {
+  try {
+    const raw = localStorage.getItem(FONT_SIZE_STORAGE_KEY);
+    if (!raw) return DEFAULT_FONT_SIZE;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isFinite(parsed) ? clampFontSize(parsed) : DEFAULT_FONT_SIZE;
+  } catch {
+    return DEFAULT_FONT_SIZE;
+  }
 }
 
 export const App: React.FC = () => {
@@ -118,10 +171,21 @@ export const App: React.FC = () => {
   const [highlight, setHighlight] = useState<HighlightRange | null>(null);
   const [message, setMessage] = useState<string>("");
   const [errorMsg, setErrorMsg] = useState<string>("");
-  const [themeLabel, setThemeLabel] = useState<string>("system");
+
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() => readStoredThemePreference());
+  const [omarchyPalette, setOmarchyPalette] = useState<ThemePalette | null>(null);
+  const [systemPrefersLight, setSystemPrefersLight] = useState<boolean>(
+    () => window.matchMedia?.("(prefers-color-scheme: light)").matches ?? false
+  );
+  const [themeLabel, setThemeLabel] = useState<string>("System");
+  const [systemThemeSummary, setSystemThemeSummary] = useState<string>("Dark");
+
+  const [fontSize, setFontSize] = useState<number>(() => readStoredFontSize());
+  const rowHeight = Math.max(22, Math.round(fontSize * 2));
 
   // Resizable 3-pane vertical heights (percent of workspace)
   const [paneHeights, setPaneHeights] = useState<[number, number, number]>([36, 36, 28]);
+  const [columnResetSeq, setColumnResetSeq] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -151,30 +215,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     void refreshMeta();
     const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+    if (mq) {
+      setSystemPrefersLight(mq.matches);
+    }
 
-    const syncTheme = (p?: ThemePalette) => {
-      if (p) {
-        applyThemePalette(p);
-        if (p.source === "omarchy") {
-          setThemeLabel(`omarchy: ${p.name || p.mode}`);
-        } else {
-          setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
-        }
-      }
-    };
-
-    void api.getTheme().then(syncTheme).catch(() => {
-      applyThemePalette(null);
-      setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
-    });
-
-    const onSystemMediaChange = () => {
-      void api.getTheme().then(syncTheme).catch(() => {
-        applyThemePalette(null);
-        setThemeLabel(`system (${mq?.matches ? "light" : "dark"})`);
-      });
+    const onSystemMediaChange = (ev: MediaQueryListEvent) => {
+      setSystemPrefersLight(ev.matches);
+      void api
+        .getTheme()
+        .then((p) => setOmarchyPalette(p))
+        .catch(() => {});
     };
     mq?.addEventListener?.("change", onSystemMediaChange);
+
+    void api
+      .getTheme()
+      .then((p) => setOmarchyPalette(p))
+      .catch(() => setOmarchyPalette(null));
 
     let unsubSessions: (() => void) | undefined;
     void subscribeSessionCaptured(() => {
@@ -187,20 +244,111 @@ export const App: React.FC = () => {
     let unsubTheme: (() => void) | undefined;
     void subscribeThemeChanged((p) => {
       if (p) {
-        syncTheme(p);
+        setOmarchyPalette(p);
       } else {
-        void api.getTheme().then(syncTheme).catch(() => {});
+        void api
+          .getTheme()
+          .then((fresh) => setOmarchyPalette(fresh))
+          .catch(() => {});
       }
     }).then((fn) => {
       unsubTheme = fn;
     });
 
+    const onStorage = (ev: StorageEvent) => {
+      if (ev.key === THEME_STORAGE_KEY) {
+        setThemePreference(ev.newValue === "light" || ev.newValue === "dark" ? ev.newValue : "system");
+      } else if (ev.key === FONT_SIZE_STORAGE_KEY) {
+        setFontSize(readStoredFontSize());
+      }
+    };
+    window.addEventListener("storage", onStorage);
+
     return () => {
       mq?.removeEventListener?.("change", onSystemMediaChange);
+      window.removeEventListener("storage", onStorage);
       unsubSessions?.();
       unsubTheme?.();
     };
   }, [refreshMeta]);
+
+  // Apply resolved theme preference (System/Omarchy, Light, or Dark)
+  useEffect(() => {
+    const root = document.documentElement;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+
+    const summary =
+      omarchyPalette?.source === "omarchy"
+        ? `Omarchy: ${omarchyPalette.name || omarchyPalette.mode}`
+        : systemPrefersLight
+          ? "Light"
+          : "Dark";
+    setSystemThemeSummary(summary);
+
+    try {
+      if (themePreference === "system") {
+        localStorage.removeItem(THEME_STORAGE_KEY);
+      } else {
+        localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    if (meta) {
+      meta.content = themePreference === "system" ? "light dark" : themePreference;
+    }
+
+    if (themePreference === "system") {
+      if (omarchyPalette?.source === "omarchy") {
+        applyThemePalette(omarchyPalette);
+        setThemeLabel(`Omarchy: ${omarchyPalette.name || omarchyPalette.mode}`);
+      } else {
+        applyThemePalette(null);
+        setThemeLabel(`System (${systemPrefersLight ? "Light" : "Dark"})`);
+      }
+    } else {
+      clearOmarchyVars();
+      root.setAttribute("data-theme", themePreference);
+      root.style.colorScheme = themePreference;
+      setThemeLabel(themePreference === "light" ? "Light" : "Dark");
+    }
+  }, [themePreference, omarchyPalette, systemPrefersLight]);
+
+  // Apply font size & virtual row height tokens
+  useEffect(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--ui-font-size", `${fontSize}px`);
+    root.style.setProperty("--row-height", `${rowHeight}px`);
+    try {
+      if (fontSize === DEFAULT_FONT_SIZE) {
+        localStorage.removeItem(FONT_SIZE_STORAGE_KEY);
+      } else {
+        localStorage.setItem(FONT_SIZE_STORAGE_KEY, String(fontSize));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, [fontSize, rowHeight]);
+
+  // Global font-size keyboard shortcuts (Ctrl/Cmd + +, -, 0)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (e.key === "=" || e.key === "+") {
+        e.preventDefault();
+        setFontSize((prev) => clampFontSize(prev + 1));
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setFontSize((prev) => clampFontSize(prev - 1));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setFontSize(DEFAULT_FONT_SIZE);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   useEffect(() => {
     if (selectedID === null) {
@@ -350,6 +498,39 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleFontSizeChange = (nextSize: number) => {
+    const clamped = clampFontSize(nextSize);
+    setFontSize(clamped);
+    showToast(`Font size: ${clamped}px`);
+  };
+
+  const handleThemePreferenceChange = (pref: ThemePreference) => {
+    setThemePreference(pref);
+    showToast(`Theme: ${pref === "system" ? "System" : pref === "light" ? "Light" : "Dark"}`);
+  };
+
+  const handleResetColumns = () => {
+    setColumnResetSeq((n) => n + 1);
+    showToast("Reset table column widths");
+  };
+
+  const handleResetPanes = () => {
+    setPaneHeights([36, 36, 28]);
+    showToast("Reset pane heights");
+  };
+
+  const docsURL = status?.docs_url || DEFAULT_DOCS_URL;
+
+  const handleOpenDocs = async () => {
+    try {
+      await api.openExternalURL(docsURL);
+      showToast(`Opening README: ${docsURL}`);
+    } catch {
+      window.open(docsURL, "_blank", "noopener,noreferrer");
+      showToast(`Opening README: ${docsURL}`);
+    }
+  };
+
   const startResize = (splitterIndex: 0 | 1) => (e: React.MouseEvent) => {
     e.preventDefault();
     const startY = e.clientY;
@@ -381,6 +562,27 @@ export const App: React.FC = () => {
 
   return (
     <div className="app-shell">
+      <MenuBar
+        status={status}
+        selectedSessionID={selectedID}
+        canSaveBaseline={Boolean(detail?.session?.tls_info)}
+        themePreference={themePreference}
+        systemThemeSummary={systemThemeSummary}
+        fontSize={fontSize}
+        minFontSize={MIN_FONT_SIZE}
+        maxFontSize={MAX_FONT_SIZE}
+        docsURL={docsURL}
+        onExport={handleExport}
+        onSaveAsBaseline={handleSaveAsBaseline}
+        onCopyChromeCmd={handleCopyChromeCmd}
+        onClear={handleClear}
+        onThemePreferenceChange={handleThemePreferenceChange}
+        onFontSizeChange={handleFontSizeChange}
+        onResetColumns={handleResetColumns}
+        onResetPanes={handleResetPanes}
+        onOpenDocs={handleOpenDocs}
+      />
+
       <Toolbar
         status={status}
         listenAddr={listenAddr}
@@ -391,12 +593,10 @@ export const App: React.FC = () => {
         onToggleUpstreamProxy={handleToggleUpstreamProxy}
         baselines={baselines}
         activeBaseline={activeBaseline}
-        selectedSessionID={selectedID}
         onToggleCapture={handleToggleCapture}
         onClear={handleClear}
         onUpstreamChange={handleUpstreamChange}
         onBaselineChange={handleBaselineChange}
-        onExport={handleExport}
         onCopyChromeCmd={handleCopyChromeCmd}
       />
 
@@ -409,6 +609,8 @@ export const App: React.FC = () => {
             activeBaseline={activeBaseline}
             refreshSeq={refreshSeq}
             selectedID={selectedID}
+            rowHeight={rowHeight}
+            columnResetSeq={columnResetSeq}
             onSelectSession={(s: SessionSummary | null) => setSelectedID(s ? s.id : null)}
             onTotalCountChange={setTotalCount}
           />
@@ -437,16 +639,21 @@ export const App: React.FC = () => {
       </div>
 
       <footer className="statusbar">
-        <span>
-          CA: {status?.ca_cert_path || "-"} &middot; SPKI: {status?.ca_spki_hash || "-"} &middot; Theme: {themeLabel}
+        <span
+          className="statusbar-left"
+          title={`CA: ${status?.ca_cert_path || "-"} | SPKI: ${status?.ca_spki_hash || "-"}`}
+        >
+          CA: {status?.ca_cert_path || "-"} &middot; SPKI: {status?.ca_spki_hash || "-"}
         </span>
-        <span>
+        <span className="statusbar-right">
           {errorMsg ? (
             <span className="error-text">{errorMsg}</span>
           ) : message ? (
             <span className="toast">{message}</span>
           ) : (
-            <span>Sessions: {totalCount}</span>
+            <span>
+              Theme: {themeLabel} &middot; Font: {fontSize}px &middot; Sessions: {totalCount}
+            </span>
           )}
         </span>
       </footer>
